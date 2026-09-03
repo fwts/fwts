@@ -95,6 +95,15 @@ run the non-interactive batch tests. Batch tests require no user interaction.
 .B \-\-batch\-experimental
 run only batch experimental tests.
 .TP
+.B \-\-brs\-i\-gop
+declare that graphics hardware was made available to the OS loader through
+the UEFI EFI_GRAPHICS_OUTPUT_PROTOCOL. Used by the RISC-V BRS-I spcr_brsi
+test (ACPI_050). That requirement says an SPCR table must be present only
+when graphics were not exposed this way. After ExitBootServices the protocol
+is gone, so fwts cannot observe it. Supply this option when GOP was
+available; a missing SPCR is then not a failure. Without this option and
+without an SPCR table, the test reports that the GOP status is unknown.
+.TP
 .B \-\-clog
 specify a coreboot logfile dump.
 .TP
