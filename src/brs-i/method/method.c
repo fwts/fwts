@@ -24,7 +24,9 @@
 /* Standard AML IDs for an ECAM-capable PCI host bridge. */
 #define CID_PCI			"PNP0A03"
 #define HID_ECAM		"PNP0A08"
+#define HID_CPU			"ACPI0007"
 
+static fwts_acpi_table_info *mtable;
 static bool acpi_initialized;
 
 static int method_brsi_init(fwts_framework *fw)
@@ -320,11 +322,315 @@ static int method_brsi_aml020(fwts_framework *fw)
 	return FWTS_OK;
 }
 
+typedef struct {
+	uint32_t uid;
+	int rintc_count;
+	int under_sb;
+	int under_pr;
+	int under_elsewhere;
+} method_brsi_aml030_hart;
+
+typedef struct {
+	fwts_framework *fw;
+	fwts_list harts;
+	int uid_missing;
+	int uid_not_integer;
+	int uid_too_large;
+} method_brsi_aml030_ctx;
+
+static method_brsi_aml030_hart *
+method_brsi_aml030_hart_add_unique(method_brsi_aml030_ctx *ctx, uint32_t uid)
+{
+	method_brsi_aml030_hart *hart;
+	fwts_list_link *item;
+	fwts_list_foreach(item, &ctx->harts) {
+		hart = (method_brsi_aml030_hart *)item->data;
+		if (hart->uid == uid)
+			return hart;
+	}
+
+	hart = calloc(1, sizeof(*hart));
+	if (hart == NULL || fwts_list_append(&ctx->harts, hart) == NULL) {
+		if (hart)
+			free(hart);
+		return NULL;
+	}
+
+	hart->uid = uid;
+	return hart;
+}
+
+static int method_brsi_aml030_collect_uids(fwts_framework *fw, method_brsi_aml030_ctx *ctx)
+{
+	uint8_t *data;
+	ssize_t length;
+	method_brsi_aml030_hart *hart;
+	fwts_acpi_madt_rintc *rintc;
+
+	data = mtable->data;
+	length = mtable->length;
+	if (length < (ssize_t)sizeof(fwts_acpi_table_madt)) {
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_030_SIZE",
+			"MADT is truncated.");
+		return FWTS_ERROR;
+	}
+
+	data += sizeof(fwts_acpi_table_madt);
+	length -= sizeof(fwts_acpi_table_madt);
+
+	while (length > (ssize_t)sizeof(fwts_acpi_madt_sub_table_header)) {
+		fwts_acpi_madt_sub_table_header *hdr =
+			(fwts_acpi_madt_sub_table_header *)data;
+		ssize_t body;
+
+		if (hdr->length < sizeof(*hdr) || hdr->length > length) {
+			fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_030_SUB_LEN",
+				"The MADT subtable header Length is incorrect.");
+			return FWTS_ERROR;
+		}
+
+		data += sizeof(*hdr);
+		length -= sizeof(*hdr);
+		body = hdr->length - sizeof(*hdr);
+
+		if (hdr->type == FWTS_MADT_RINTC) {
+			if (body < (ssize_t) sizeof(fwts_acpi_madt_rintc)) {
+				fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_030_RINTC",
+					"The MADT RINTC subtable header Length is too small.");
+				return FWTS_ERROR;
+			}
+			rintc = (fwts_acpi_madt_rintc* )data;
+			if (rintc->flags & (ACPI_MADT_ENABLED | ACPI_MADT_ONLINE_CAPABLE)) {
+				hart = method_brsi_aml030_hart_add_unique(ctx, rintc->uid);
+				if (!hart) {
+					fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_030_ALLOC",
+						"Failed to allocate a per-hart record.");
+					return FWTS_OUT_OF_MEMORY;
+				}
+				hart->rintc_count++;
+			}
+		}
+		data += body;
+		length -= body;
+	}
+
+	if (length) {
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_030_TRAILING",
+			"MADT has %zd trailing bytes.",
+			length);
+		return FWTS_ERROR;
+	}
+
+	return FWTS_OK;
+}
+
+static ACPI_STATUS method_brsi_eval_uid(ACPI_HANDLE handle, uint64_t *out)
+{
+	ACPI_BUFFER buf = { ACPI_ALLOCATE_BUFFER, NULL };
+	ACPI_STATUS status;
+	ACPI_OBJECT *obj;
+
+
+	status = AcpiEvaluateObject(handle, "_UID", NULL, &buf);
+	if (ACPI_FAILURE(status))
+		return status;
+
+	status = AE_TYPE;
+	if (!buf.Pointer)
+		return status;
+
+	obj = buf.Pointer;
+	if (obj->Type == ACPI_TYPE_INTEGER) {
+		status = AE_OK;
+		if (out)
+			*out = obj->Integer.Value;
+	}
+
+	free(buf.Pointer);
+	return status;
+}
+
+static ACPI_STATUS method_brsi_aml030_walk(
+	ACPI_HANDLE handle,
+	UINT32 nesting_level,
+	void *context,
+	void **return_value)
+{
+	method_brsi_aml030_ctx *ctx = context;
+	method_brsi_aml030_hart *hart;
+	ACPI_STATUS status;
+	char path[128];
+	uint64_t uid;
+
+	FWTS_UNUSED(nesting_level);
+	FWTS_UNUSED(return_value);
+
+	method_brsi_acpi_fullname(handle, path, sizeof(path));
+	fwts_log_info(ctx->fw, "AML_030: found %s at %s.", HID_CPU, path);
+
+
+	status = method_brsi_eval_uid(handle, &uid);
+	if (status == AE_NOT_FOUND) {
+		fwts_log_error(ctx->fw,
+			"AML_030: per-hart object at %s has no _UID.",
+			path);
+		ctx->uid_missing++;
+		return AE_OK;
+	} else if (status == AE_TYPE) {
+		fwts_log_error(ctx->fw,
+			"AML_030: _UID of per-hart object at %s is not an Integer.",
+			path);
+		ctx->uid_not_integer++;
+		return AE_OK;
+	} else if (ACPI_FAILURE(status)) {
+		fwts_log_error(ctx->fw,
+			"AML_030: failed to evaluate _UID for per-hart object at %s.",
+			path);
+		return status;
+	}
+
+	if (uid > UINT32_MAX) {
+		fwts_log_error(ctx->fw,
+			"AML_030: _UID 0x%" PRIx64 " of per-hart object at %s exceeds 32 bits.",
+			uid, path);
+		ctx->uid_too_large++;
+		return AE_OK;
+	}
+
+	hart = method_brsi_aml030_hart_add_unique(ctx, uid);
+	if (!hart) {
+		fwts_log_error(ctx->fw,
+			"AML_030: failed to allocate a per-hart record for %s.",
+			path);
+		return AE_NO_MEMORY;
+	}
+
+	if (strncmp(path, "\\_SB_.", 6) == 0)
+		hart->under_sb++;
+	else if (strncmp(path, "\\_PR_.", 6) == 0)
+		hart->under_pr++;
+	else
+		hart->under_elsewhere++;
+
+	return AE_OK;
+}
+
+static int method_brsi_aml030(fwts_framework *fw)
+{
+	method_brsi_aml030_ctx ctx;
+	method_brsi_aml030_hart *hart;
+	fwts_list_link *item;
+	ACPI_STATUS status;
+	int under_elsewhere = 0;
+	int under_pr = 0;
+	int under_sb = 0;
+	int rintc_count = 0;
+	int multi_rintc = 0;
+	int multi_aml = 0;
+	int no_rintc = 0;
+	int no_aml = 0;
+	int ns;
+
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.fw = fw;
+
+	if (fwts_acpi_find_table(fw, "APIC", 0, &mtable) != FWTS_OK) {
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_030_FIND",
+			"Cannot find ACPI MADT tables.");
+		return FWTS_OK;
+	}
+
+	if (!mtable || mtable->length == 0) {
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_030_NO_MADT",
+			"Required ACPI MADT (APIC) table not found");
+		return FWTS_OK;
+	}
+
+	fwts_list_init(&ctx.harts);
+	if (method_brsi_aml030_collect_uids(fw, &ctx) != FWTS_OK) {
+		fwts_list_free_items(&ctx.harts, free);
+		return FWTS_OK;
+	}
+
+	status = AcpiGetDevices(HID_CPU, method_brsi_aml030_walk, &ctx, NULL);
+	if (ACPI_SUCCESS(status) || status == AE_NOT_FOUND)
+		status = AcpiWalkNamespace(ACPI_TYPE_PROCESSOR, ACPI_ROOT_OBJECT, ACPI_UINT32_MAX,
+			method_brsi_aml030_walk, NULL, &ctx, NULL);
+	if (ACPI_FAILURE(status) && status != AE_NOT_FOUND) {
+		fwts_warning(fw,
+			"AML_030: could not enumerate per-hart " HID_CPU
+			" or Processor() objects (%s). "
+			"The per-hart check was not completed.",
+			AcpiFormatException(status));
+		fwts_list_free_items(&ctx.harts, free);
+		return FWTS_OK;
+	}
+	if (ctx.uid_missing || ctx.uid_not_integer || ctx.uid_too_large) {
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_030_UID",
+			"Per-hart " HID_CPU " and Processor() objects must "
+			"return an Integer _UID that fits in the 32-bit MADT "
+			"RINTC UID (%d with no _UID, %d whose _UID is not an "
+			"Integer, %d whose _UID exceeds 32 bits).",
+			ctx.uid_missing, ctx.uid_not_integer, ctx.uid_too_large);
+		fwts_list_free_items(&ctx.harts, free);
+		return FWTS_OK;
+	}
+
+	fwts_list_foreach(item, &ctx.harts) {
+		hart = (method_brsi_aml030_hart *)(item->data);
+		ns = hart->under_sb + hart->under_pr + hart->under_elsewhere;
+		under_sb += hart->under_sb;
+		under_pr += hart->under_pr;
+		under_elsewhere += hart->under_elsewhere;
+
+		no_rintc += hart->rintc_count == 0 ? 1 : 0;
+		multi_rintc += hart->rintc_count > 1 ? 1 : 0;
+		no_aml += ns == 0 ? 1 : 0;
+		multi_aml += ns > 1 ? 1 : 0;
+
+		rintc_count++;
+	}
+
+	if (no_rintc || no_aml || multi_rintc || multi_aml) {
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_030_MATCH",
+			"Per-hart objects are not a one-to-one match with "
+			"applicable MADT RINTC entries (Enabled or Online "
+			"Capable): %d with no RINTC, %d RINTC entr%s with no "
+			"AML object, %d UID%s with more than one RINTC, "
+			"%d UID%s with more than one AML object.",
+			no_rintc, no_aml, no_aml == 1 ? "y" : "ies",
+			multi_rintc, multi_rintc == 1 ? "" : "s",
+			multi_aml, multi_aml == 1 ? "" : "s");
+	} else if (under_pr || under_elsewhere) {
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_030_SB",
+			"Per-hart %s objects must be under \\_SB, "
+			"not deprecated \\_PR (%d under \\_PR, %d elsewhere, "
+			"%d under \\_SB).",
+			HID_CPU, under_pr, under_elsewhere, under_sb);
+	} else if (rintc_count == 0) {
+		fwts_skipped(fw,
+			"AML_030: no applicable MADT RINTC entries and no %s "
+			"per-hart objects were found.",
+			HID_CPU);
+	} else {
+		fwts_passed(fw,
+			"AML_030: %d %s per-hart object(s) under \\_SB match "
+			"%d applicable MADT RINTC entr%s one-to-one.",
+			under_sb, HID_CPU, rintc_count,
+			rintc_count == 1 ? "y" : "ies");
+	}
+
+	fwts_list_free_items(&ctx.harts, free);
+	return FWTS_OK;
+}
+
 static fwts_framework_minor_test method_brsi_tests[] = {
 	{ method_brsi_aml010,
 	  "AML_010: PCIe Root Complex _CRS SHOULD NOT return I/O ranges." },
 	{ method_brsi_aml020,
 	  "AML_020: _PRS and _SRS methods SHOULD NOT be implemented." },
+	{ method_brsi_aml030,
+	  "AML_030: per-hart devices MUST be under \\_SB, not \\_PR." },
 	{ NULL, NULL }
 };
 
