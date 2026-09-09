@@ -20,6 +20,11 @@
 #if defined(FWTS_HAS_ACPI) && defined(FWTS_ARCH_RISCV)
 
 #include "fwts_acpi_object_eval.h"
+#include <acmacros.h>
+#include <aclocal.h>
+#include <acobject.h>
+#include <acstruct.h>
+#include <acutils.h>
 #include <fwts_uefi.h>
 #include <fwts_efi_module.h>
 
@@ -2143,6 +2148,191 @@ static int method_brsi_aml060(fwts_framework *fw)
 	return FWTS_OK;
 }
 
+typedef struct {
+	fwts_framework *fw;
+	char name[128];
+	bool has_gsbus;
+	bool has_reg;
+	bool in_parent;
+	unsigned int regions;
+} method_brsi_aml070_region;
+
+typedef struct {
+	fwts_framework *fw;
+	unsigned int found;
+	fwts_list list;
+} method_brsi_aml070_ctx;
+
+static ACPI_STATUS method_brsi_aml070_region_walk(
+	ACPI_HANDLE handle,
+	UINT32 nesting_level,
+	void *context,
+	void **return_value)
+{
+	method_brsi_aml070_region *info = context;
+	ACPI_NAMESPACE_NODE *node;
+	ACPI_OPERAND_OBJECT *obj;
+	UINT8 space_id;
+	const char *space;
+
+	FWTS_UNUSED(nesting_level);
+	FWTS_UNUSED(return_value);
+
+	node = ACPI_CAST_PTR(ACPI_NAMESPACE_NODE, handle);
+	if (node == NULL || node->Object == NULL)
+		return AE_OK;
+
+	obj = node->Object;
+	space_id = obj->Region.SpaceId;
+	space = AcpiUtGetRegionName(space_id);
+	info->regions++;
+	if (space_id == ACPI_ADR_SPACE_GSBUS)
+		info->has_gsbus = true;
+
+	if (info->in_parent)
+		fwts_log_info(info->fw,
+			"AML_070: a %s OperationRegion is directly under the parent of %s.",
+			space, info->name);
+	else
+		fwts_log_info(info->fw,
+			"AML_070: %s has a %s OperationRegion.",
+			info->name, space);
+
+	return AE_OK;
+}
+
+static ACPI_STATUS method_brsi_aml070_walk(
+	ACPI_HANDLE handle,
+	UINT32 nesting_level,
+	void *context,
+	void **return_value)
+{
+	method_brsi_aml070_ctx *ctx = context;
+	method_brsi_aml070_region *info;
+	ACPI_HANDLE parent = NULL;
+	ACPI_HANDLE reg_handle = NULL;
+	ACPI_STATUS status;
+
+	FWTS_UNUSED(nesting_level);
+	FWTS_UNUSED(return_value);
+
+	ctx->found++;
+
+	info = calloc(1, sizeof(*info));
+	if (info == NULL || fwts_list_append(&ctx->list, info) == NULL) {
+		if (info)
+			free(info);
+		return AE_NO_MEMORY;
+	}
+
+	method_brsi_acpi_fullname(handle, info->name, sizeof(info->name));
+
+	fwts_log_info(ctx->fw, "AML_070: found TAD %s (HID %s).",
+		info->name, HID_TAD);
+
+	info->fw = ctx->fw;
+	if (ACPI_SUCCESS(AcpiGetParent(handle, &parent)) && parent) {
+		if (ACPI_SUCCESS(AcpiGetHandle(parent, "_REG", &reg_handle)) && reg_handle) {
+			info->has_reg = true;
+			fwts_log_info(ctx->fw,
+				"AML_070: the parent of %s has _REG.", info->name);
+		}
+	}
+
+	info->in_parent = false;
+	status = AcpiWalkNamespace(ACPI_TYPE_REGION, handle, ACPI_UINT32_MAX,
+		method_brsi_aml070_region_walk, NULL, info, NULL);
+	if ((ACPI_SUCCESS(status) || status == AE_NOT_FOUND) && parent) {
+		info->in_parent = true;
+		status = AcpiWalkNamespace(ACPI_TYPE_REGION, parent, 1,
+			method_brsi_aml070_region_walk, NULL, info, NULL);
+	}
+	if (ACPI_FAILURE(status) && status != AE_NOT_FOUND) {
+		fwts_log_warning(ctx->fw,
+			"AML_070: could not walk OperationRegions for %s (%s).",
+			info->name, AcpiFormatException(status));
+		return status;
+	}
+
+	if (info->regions == 0) {
+		fwts_log_info(ctx->fw,
+			"AML_070: %s has no OperationRegion, and none is "
+			"directly under its parent.",
+			info->name);
+	}
+
+	return AE_OK;
+}
+
+static int method_brsi_aml070(fwts_framework *fw)
+{
+	method_brsi_aml070_ctx ctx;
+	fwts_list_link *item;
+	ACPI_STATUS status;
+
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.fw = fw;
+	fwts_list_init(&ctx.list);
+
+	status = AcpiGetDevices(HID_TAD, method_brsi_aml070_walk, &ctx, NULL);
+	if (ACPI_FAILURE(status) && status != AE_NOT_FOUND) {
+		fwts_warning(fw,
+			"AML_070: could not enumerate Time and Alarm Device "
+			"(HID %s) objects (%s). The driver-dependency check "
+			"was not completed.",
+			HID_TAD, AcpiFormatException(status));
+		fwts_list_free_items(&ctx.list, free);
+		return FWTS_OK;
+	}
+
+	if (ctx.found == 0) {
+		fwts_skipped(fw,
+			"AML_070: no Time and Alarm Device (HID %s) found; "
+			"requirement applies only when a TAD is implemented.",
+			HID_TAD);
+		goto done;
+	}
+
+	fwts_list_foreach(item, &ctx.list) {
+		method_brsi_aml070_region *info =
+			fwts_list_data(method_brsi_aml070_region *, item);
+
+		if (info->regions == 0) {
+			fwts_warning(fw,
+				"AML_070: checking %s found no OperationRegion on the "
+				"device and none directly under its parent. Compliance "
+				"with the vendor-driver requirement is not confirmed.",
+				info->name);
+		} else if (info->has_gsbus || info->has_reg) {
+			fwts_warning(fw,
+				"AML_070: checking %s found %s%s%s. These observations "
+				"do not show that _GCP, _GRT, or _SRT depends on a "
+				"system-specific OS driver.",
+				info->name,
+				info->has_gsbus ? "a GenericSerialBus OperationRegion" : "",
+				(info->has_gsbus && info->has_reg) ? " and " : "",
+				info->has_reg ? "a _REG method on the parent" : "");
+		} else {
+			fwts_warning(fw,
+				"AML_070: checking %s found an OperationRegion other "
+				"than GenericSerialBus, and no _REG on the parent. "
+				"Compliance with the vendor-driver requirement is "
+				"not confirmed.",
+				info->name);
+		}
+	}
+
+	fwts_advice(fw,
+		"AML_070 requires TADs to function without vendor-specific "
+		"OS drivers. This check inspects OperationRegions on the TAD, "
+		"OperationRegions directly under its parent, and _REG on the "
+		"parent. It cannot prove which regions _GRT, _SRT, or _GCP use.");
+
+done:
+	fwts_list_free_items(&ctx.list, free);
+	return FWTS_OK;
+}
+
 static int options_handler(
 	fwts_framework *fw,
 	int argc,
@@ -2194,6 +2384,8 @@ static fwts_framework_minor_test method_brsi_tests[] = {
 	  "AML_050: processor idle states MUST be described using _LPI." },
 	{ method_brsi_aml060,
 	  "AML_060: TAD with _GCP bit 2, _GRT and _SRT if RTC is on an OS-managed bus." },
+	{ method_brsi_aml070,
+	  "AML_070: TAD MUST work in fwts ACPICA without kernel bus drivers." },
 	{ NULL, NULL }
 };
 
