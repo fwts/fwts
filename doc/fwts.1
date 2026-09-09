@@ -2,7 +2,7 @@
 .\" First parameter, NAME, should be all caps
 .\" Second parameter, SECTION, should be 1-8, maybe w/ subsection
 .\" other parameters are allowed: see man(7), man(1)
-.TH FWTS 1 "13 December, 2026"
+.TH FWTS 1 "14 December, 2026"
 .\" Please adjust this date whenever revising the manpage.
 .\"
 .\" Some roff macros, for reference:
@@ -117,6 +117,13 @@ _LPI and probes for legacy _CST and _CSD methods. AML_050 may be
 skipped when no _LPI object exists and none of these methods exist.
 If any exist, the declaration does not apply and missing _LPI is
 still a failure.
+.TP
+.B \-\-brs\-i\-no\-osbus\-rtc
+declare that the platform has no RTC on an OS-managed bus.
+Used by the RISC-V BRS-I method test (AML_060). fwts still looks for
+a Time and Alarm Device (HID ACPI000E). AML_060 may be skipped when
+no such device is found. If one is found, the declaration does not
+apply and a malformed or failing _GCP, _GRT, or _SRT is still a failure.
 .TP
 .B \-\-clog
 specify a coreboot logfile dump.

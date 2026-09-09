@@ -20,12 +20,16 @@
 #if defined(FWTS_HAS_ACPI) && defined(FWTS_ARCH_RISCV)
 
 #include "fwts_acpi_object_eval.h"
+#include <fwts_uefi.h>
+#include <fwts_efi_module.h>
 
 /* Standard AML IDs for an ECAM-capable PCI host bridge. */
 #define CID_PCI			"PNP0A03"
 #define HID_ECAM		"PNP0A08"
 #define HID_CPU			"ACPI0007"
 #define HID_CONTAINER		"ACPI0010"
+/* ACPI Time and Alarm Device, same HID as src/acpi/devices/time/time.c. */
+#define HID_TAD			"ACPI000E"
 
 /* RISC-V FFH LPI entry method types (bits[63:60]). */
 #define LPI_FFH_TYPE_WFI		0x0
@@ -92,6 +96,7 @@ static fwts_acpi_table_info *mtable;
 static bool acpi_initialized;
 static bool no_os_idle_states;
 static bool no_os_perf_ctrl;
+static bool no_osbus_rtc;
 
 static int method_brsi_init(fwts_framework *fw)
 {
@@ -488,14 +493,34 @@ static int method_brsi_aml030_collect_uids(fwts_framework *fw, method_brsi_aml03
 	return FWTS_OK;
 }
 
-static ACPI_STATUS method_brsi_eval_uid(ACPI_HANDLE handle, uint64_t *out)
+/*
+ * Evaluate `name` under `handle`.
+ * Optional `args` / `arg_count` are passed through (used by _SRT).
+ *
+ * On success:
+ *   Integer                      -> *integer = obj->Integer.Value
+ *   Buffer named "_GRT"          -> *ret_obj = obj
+ */
+static ACPI_STATUS method_brsi_eval(
+	ACPI_HANDLE handle,
+	char *name,
+	ACPI_OBJECT *args,
+	UINT32 arg_count,
+	uint64_t *integer,
+	ACPI_OBJECT **ret_obj)
 {
 	ACPI_BUFFER buf = { ACPI_ALLOCATE_BUFFER, NULL };
-	ACPI_STATUS status;
+	ACPI_OBJECT_LIST arg_list;
 	ACPI_OBJECT *obj;
+	ACPI_STATUS status;
 
-
-	status = AcpiEvaluateObject(handle, "_UID", NULL, &buf);
+	if (args && arg_count) {
+		arg_list.Count = arg_count;
+		arg_list.Pointer = args;
+		status = AcpiEvaluateObject(handle, name, &arg_list, &buf);
+	} else {
+		status = AcpiEvaluateObject(handle, name, NULL, &buf);
+	}
 	if (ACPI_FAILURE(status))
 		return status;
 
@@ -504,10 +529,20 @@ static ACPI_STATUS method_brsi_eval_uid(ACPI_HANDLE handle, uint64_t *out)
 		return status;
 
 	obj = buf.Pointer;
-	if (obj->Type == ACPI_TYPE_INTEGER) {
+	if (!strcmp(name, "_GRT")) {
+		if (obj->Type == ACPI_TYPE_BUFFER) {
+			if (integer)
+				*integer = 0;
+			if (ret_obj)
+				*ret_obj = obj;
+			return AE_OK;
+		}
+	} else if (obj->Type == ACPI_TYPE_INTEGER) {
 		status = AE_OK;
-		if (out)
-			*out = obj->Integer.Value;
+		if (integer)
+			*integer = obj->Integer.Value;
+		if (ret_obj)
+			*ret_obj = NULL;
 	}
 
 	free(buf.Pointer);
@@ -532,8 +567,7 @@ static ACPI_STATUS method_brsi_aml030_walk(
 	method_brsi_acpi_fullname(handle, path, sizeof(path));
 	fwts_log_info(ctx->fw, "AML_030: found %s at %s.", HID_CPU, path);
 
-
-	status = method_brsi_eval_uid(handle, &uid);
+	status = method_brsi_eval(handle, "_UID", NULL, 0, &uid, NULL);
 	if (status == AE_NOT_FOUND) {
 		fwts_log_error(ctx->fw,
 			"AML_030: per-hart object at %s has no _UID.",
@@ -1845,6 +1879,270 @@ static int method_brsi_aml050(fwts_framework *fw)
 	return FWTS_OK;
 }
 
+typedef struct {
+	fwts_framework *fw;
+	unsigned int found;
+	unsigned int failed;
+	unsigned int request_failed;
+} method_brsi_aml060_ctx;
+
+static ACPI_STATUS method_brsi_aml060_walk(
+	ACPI_HANDLE handle,
+	UINT32 nesting_level,
+	void *context,
+	void **return_value)
+{
+	method_brsi_aml060_ctx *ctx = context;
+	fwts_acpi_time_buffer real_time;
+	ACPI_OBJECT *grt_result = NULL;
+	fwts_acpi_time_buffer *got;
+	char device_path[128];
+	ACPI_STATUS status;
+	ACPI_OBJECT arg0;
+	uint64_t gcp = 0;
+	uint64_t srt = 0;
+
+	FWTS_UNUSED(nesting_level);
+	FWTS_UNUSED(return_value);
+
+	ctx->found++;
+
+	method_brsi_acpi_fullname(handle, device_path, sizeof(device_path));
+
+	fwts_log_info(ctx->fw, "AML_060: found TAD %s (HID %s).",
+		device_path, HID_TAD);
+
+	status = method_brsi_eval(handle, "_GCP", NULL, 0, &gcp, NULL);
+	if (status == AE_NOT_FOUND || status == AE_TYPE) {
+		if (status == AE_NOT_FOUND)
+			fwts_log_error(ctx->fw,
+				"AML_060: %s._GCP is mandatory but missing.",
+				device_path);
+		else
+			fwts_log_error(ctx->fw,
+				"AML_060: %s._GCP did not return an Integer.",
+				device_path);
+		goto FAILED;
+	}
+	if (ACPI_FAILURE(status)) {
+		fwts_log_warning(ctx->fw,
+			"AML_060: %s._GCP failed to evaluate (%s).",
+			device_path, AcpiFormatException(status));
+		return status;
+	}
+
+	fwts_log_info(ctx->fw, "AML_060: %s._GCP returned 0x%" PRIx64 ".",
+		device_path, gcp);
+	if (gcp & ~0x1ff) {
+		fwts_log_error(ctx->fw,
+			"AML_060: %s._GCP reserved bits 9..31 are set.",
+			device_path);
+		goto FAILED;
+	} else if (!(gcp & 0x4)) {
+		fwts_log_error(ctx->fw,
+			"AML_060: %s._GCP bit 2 (get/set real time) is not set.",
+			device_path);
+		goto FAILED;
+	}
+
+	status = method_brsi_eval(handle, "_GRT", NULL, 0, NULL, &grt_result);
+	if (status == AE_NOT_FOUND || status == AE_TYPE) {
+		if (status == AE_NOT_FOUND)
+			fwts_log_error(ctx->fw,
+				"AML_060: %s._GRT is mandatory but missing.",
+				device_path);
+		else
+			fwts_log_error(ctx->fw,
+				"AML_060: %s._GRT did not return a Buffer.",
+				device_path);
+		goto FAILED;
+	}
+	if (ACPI_FAILURE(status)) {
+		fwts_log_warning(ctx->fw,
+			"AML_060: %s._GRT failed to evaluate (%s).",
+			device_path, AcpiFormatException(status));
+		return status;
+	}
+
+	if (grt_result == NULL || grt_result->Type != ACPI_TYPE_BUFFER) {
+		fwts_log_error(ctx->fw,
+			"AML_060: %s._GRT returned type %u, expected a Buffer.",
+			device_path,
+			grt_result ? grt_result->Type : 0);
+		goto FAILED;
+	}
+
+	if (grt_result->Buffer.Pointer == NULL ||
+	    grt_result->Buffer.Length != sizeof(fwts_acpi_time_buffer)) {
+		fwts_log_error(ctx->fw,
+			"AML_060: %s._GRT returned a Buffer of %u bytes, "
+			"expected %zu.",
+			device_path, grt_result->Buffer.Length,
+			sizeof(fwts_acpi_time_buffer));
+		goto FAILED;
+	}
+
+	got = (fwts_acpi_time_buffer *)grt_result->Buffer.Pointer;
+	if (got->valid == 0) {
+		fwts_log_error(ctx->fw,
+			"AML_060: %s._GRT Valid is 0. ACPI 6.6 section "
+			"9.17.3 defines this as a failed request.",
+			device_path);
+		free(grt_result);
+		ctx->request_failed++;
+		return AE_OK;
+	}
+	if (got->valid != 1) {
+		fwts_log_error(ctx->fw,
+			"AML_060: %s._GRT Valid is %u, expected 1.",
+			device_path, got->valid);
+		goto FAILED;
+	}
+
+	fwts_log_info(ctx->fw,
+		"AML_060: %s._GRT returned a %u-byte time buffer with Valid=1.",
+		device_path, grt_result->Buffer.Length);
+	free(grt_result);
+	grt_result = NULL;
+
+	memset(&real_time, 0, sizeof(real_time));
+	real_time.year = 2000;
+	real_time.month = 1;
+	real_time.day = 1;
+	real_time.hour = 0;
+	real_time.minute = 0;
+	real_time.milliseconds = 1;
+	real_time.timezone = 0;
+
+	arg0.Type = ACPI_TYPE_BUFFER;
+	arg0.Buffer.Length = sizeof(real_time);
+	arg0.Buffer.Pointer = (void *)&real_time;
+
+	status = method_brsi_eval(handle, "_SRT", &arg0, 1, &srt, NULL);
+	if (status == AE_NOT_FOUND || status == AE_TYPE) {
+		if (status == AE_NOT_FOUND)
+			fwts_log_error(ctx->fw,
+				"AML_060: %s._SRT is mandatory but missing.",
+				device_path);
+		else
+			fwts_log_error(ctx->fw,
+				"AML_060: %s._SRT did not return an Integer.",
+				device_path);
+		goto FAILED;
+	}
+	if (ACPI_FAILURE(status)) {
+		fwts_log_warning(ctx->fw,
+			"AML_060: %s._SRT failed to evaluate (%s).",
+			device_path, AcpiFormatException(status));
+		return status;
+	}
+
+	fwts_log_info(ctx->fw, "AML_060: %s._SRT returned 0x%" PRIx64 ".",
+		device_path, srt);
+	if (srt != 0) {
+		fwts_log_error(ctx->fw,
+			"AML_060: %s._SRT returned non-zero (0x%" PRIx64
+			"), expected 0 (success).",
+			device_path, srt);
+		goto FAILED;
+	}
+
+	return AE_OK;
+
+FAILED:
+	if (grt_result)
+		free(grt_result);
+	ctx->failed++;
+
+	return AE_OK;
+}
+
+static int method_brsi_aml060(fwts_framework *fw)
+{
+	bool online = !(fw->acpi_table_acpidump_file || fw->acpi_table_path);
+	bool efi_probed = false;
+	uint32_t runtimeservicessupported;
+	uint32_t runtimeservicesexpect;
+	method_brsi_aml060_ctx ctx;
+	ACPI_STATUS status;
+	int fd = -1;
+
+	if (online && fwts_lib_efi_runtime_module_init(fw, &fd) == FWTS_OK) {
+		fwts_uefi_rt_support_status_get(fd, &runtimeservicessupported);
+		fwts_lib_efi_runtime_close(fd);
+		fwts_lib_efi_runtime_unload_module(fw);
+		efi_probed = true;
+
+		runtimeservicesexpect = EFI_RT_SUPPORTED_GET_TIME | EFI_RT_SUPPORTED_SET_TIME;
+		if ((runtimeservicessupported & runtimeservicesexpect) == runtimeservicesexpect) {
+			fwts_skipped(fw,
+				"AML_060: UEFI Runtime Services GetTime and "
+				"SetTime are supported. The RTC is not on an "
+				"OS-managed bus, so Time and Alarm Device is "
+				"not required.");
+			return FWTS_OK;
+		}
+	}
+
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.fw = fw;
+
+	status = AcpiGetDevices(HID_TAD, method_brsi_aml060_walk, &ctx, NULL);
+	if (ACPI_FAILURE(status) && status != AE_NOT_FOUND) {
+		fwts_warning(fw,
+			"AML_060: could not enumerate Time and Alarm Device "
+			"(HID %s) objects (%s). The TAD check was not completed.",
+			HID_TAD, AcpiFormatException(status));
+		return FWTS_OK;
+	}
+
+	if (ctx.failed)
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_060_METHOD",
+			"%u of %u Time and Alarm Device(s) have a malformed "
+			"_GCP, _GRT, or _SRT.",
+			ctx.failed, ctx.found);
+
+	if (ctx.request_failed)
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_060_VALID",
+			"%u of %u Time and Alarm Device(s) returned _GRT with "
+			"Valid=0 (ACPI 6.6 section 9.17.3: request failed).",
+			ctx.request_failed, ctx.found);
+
+	if (ctx.failed || ctx.request_failed)
+		return FWTS_OK;
+
+	if (ctx.found == 0) {
+		if (no_osbus_rtc)
+			fwts_skipped(fw,
+				"AML_060: --brs-i-no-osbus-rtc specified; no RTC "
+				"on an OS-managed bus, Time and Alarm Device is "
+				"not required.");
+		else if (online && !efi_probed)
+			fwts_warning(fw,
+				"AML_060: the EFI test interface could not be opened. "
+				"The location of the RTC bus is unknown, so AML_060 "
+				"cannot decide whether a Time and Alarm Device is "
+				"required. Re-run with --brs-i-no-osbus-rtc if this "
+				"system has no RTC on an OS-managed bus.");
+		else
+			fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_060_NO_TAD",
+				"No Time and Alarm Device (HID %s) found. "
+				"Systems with an RTC on an OS-managed bus MUST "
+				"implement a TAD with functioning _GCP (bit 2), "
+				"_GRT and _SRT. Re-run with --brs-i-no-osbus-rtc "
+				"if this system has no such RTC.",
+				HID_TAD);
+	} else {
+		fwts_passed(fw,
+			"AML_060: %u Time and Alarm Device(s) return the "
+			"ACPI-defined values: _GCP with bit 2 set, a _GRT "
+			"buffer with Valid=1, and _SRT returning 0.",
+			ctx.found);
+	}
+
+	return FWTS_OK;
+}
+
 static int options_handler(
 	fwts_framework *fw,
 	int argc,
@@ -1864,6 +2162,10 @@ static int options_handler(
 		case 1:	/* --brs-i-no-os-idle-states */
 			no_os_idle_states = true;
 			break;
+		case 2:	/* --brs-i-no-osbus-rtc */
+			no_osbus_rtc = true;
+			break;
+
 		}
 	}
 	return FWTS_OK;
@@ -1874,6 +2176,8 @@ static fwts_option options[] = {
 	  "Declare no OS-directed performance control; AML_040 may be skipped" },
 	{ "brs-i-no-os-idle-states", "", 0,
 	  "Declare no OS-directed hart idle; AML_050 may be skipped" },
+	{ "brs-i-no-osbus-rtc", "", 0,
+	  "Declare no RTC on an OS-managed bus; AML_060 may be skipped" },
 	{ NULL, NULL, 0, NULL }
 };
 
@@ -1888,6 +2192,8 @@ static fwts_framework_minor_test method_brsi_tests[] = {
 	  "AML_040: OS-directed hart performance control MUST use CPPC (_CPC)." },
 	{ method_brsi_aml050,
 	  "AML_050: processor idle states MUST be described using _LPI." },
+	{ method_brsi_aml060,
+	  "AML_060: TAD with _GCP bit 2, _GRT and _SRT if RTC is on an OS-managed bus." },
 	{ NULL, NULL }
 };
 
