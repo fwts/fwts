@@ -2724,6 +2724,346 @@ static int method_brsi_aml090(fwts_framework *fw)
 	return FWTS_OK;
 }
 
+typedef enum {
+	METHOD_BRSI_INTC_PLIC,
+	METHOD_BRSI_INTC_APLIC,
+	METHOD_BRSI_INTC_MAX,
+} method_brsi_aml100_intc_type;
+
+typedef struct {
+	method_brsi_aml100_intc_type	type;
+	uint32_t			gsi_base;
+	bool				matched;
+} method_brsi_aml100_intc;
+
+typedef struct {
+	fwts_framework		*fw;
+	fwts_list		intc_list;
+	method_brsi_aml100_intc_type	type;
+} method_brsi_aml100_ctx;
+
+static char *method_brsi_aml100_intc_kind(method_brsi_aml100_intc_type type)
+{
+	char* kinds[] = {"PLIC", "APLIC"};
+	return type < METHOD_BRSI_INTC_MAX ? kinds[type] : "(unknown)";
+}
+
+static char *method_brsi_aml100_intc_hid(method_brsi_aml100_intc_type type)
+{
+	char* hids[] = {HID_PLIC, HID_APLIC};
+	return type < METHOD_BRSI_INTC_MAX ? hids[type] : "(unknown)";
+}
+
+static int method_brsi_aml100_intc_add(
+	fwts_list *list,
+	method_brsi_aml100_intc_type type,
+	uint32_t gsi_base)
+{
+	method_brsi_aml100_intc *ic;
+
+	ic = calloc(1, sizeof(*ic));
+	if (ic == NULL || fwts_list_append(list, ic) == NULL) {
+		if (ic)
+			free(ic);
+		return FWTS_OUT_OF_MEMORY;
+	}
+
+	ic->type = type;
+	ic->gsi_base = gsi_base;
+
+	return FWTS_OK;
+}
+
+static int method_brsi_aml100_collect_intc(
+	fwts_framework *fw,
+	method_brsi_aml100_ctx *ctx)
+{
+	ssize_t length;
+	uint8_t *data;
+
+	fwts_list_init(&ctx->intc_list);
+
+	data = mtable->data;
+	length = mtable->length;
+	if (length < (ssize_t)sizeof(fwts_acpi_table_madt)) {
+		fwts_warning(fw,
+			"AML_100: MADT is truncated (%zd bytes). "
+			"The correlation check was not completed.",
+			length);
+		return FWTS_ERROR;
+	}
+
+	data += sizeof(fwts_acpi_table_madt);
+	length -= sizeof(fwts_acpi_table_madt);
+
+	while (length > (ssize_t)sizeof(fwts_acpi_madt_sub_table_header)) {
+		fwts_acpi_madt_sub_table_header *hdr =
+			(fwts_acpi_madt_sub_table_header *)data;
+		ssize_t body;
+
+		if (hdr->length < sizeof(*hdr) || hdr->length > length) {
+			fwts_warning(fw,
+				"AML_100: MADT subtable length %" PRIu8
+				" is invalid with %zd bytes remaining. "
+				"The correlation check was not completed.",
+				hdr->length, length);
+			return FWTS_ERROR;
+		}
+
+		data += sizeof(*hdr);
+		length -= sizeof(*hdr);
+		body = hdr->length - sizeof(*hdr);
+
+		if (hdr->type == FWTS_MADT_PLIC) {
+			if (body < (ssize_t)sizeof(fwts_acpi_madt_plic)) {
+				fwts_warning(fw,
+					"AML_100: MADT PLIC entry is truncated "
+					"(%zd bytes, need %zu). "
+					"The correlation check was not completed.",
+					body, sizeof(fwts_acpi_madt_plic));
+				return FWTS_ERROR;
+			}
+			fwts_acpi_madt_plic *plic = (fwts_acpi_madt_plic *)data;
+
+			if (method_brsi_aml100_intc_add(&ctx->intc_list,
+				METHOD_BRSI_INTC_PLIC, plic->gsi_base) != FWTS_OK) {
+				fwts_warning(fw,
+					"AML_100: could not record MADT PLIC "
+					"gsi_base=0x%" PRIx32 ". "
+					"The correlation check was not completed.",
+					plic->gsi_base);
+				return FWTS_ERROR;
+			}
+			fwts_log_info(fw,
+				"AML_100: MADT PLIC id=%u gsi_base=0x%" PRIx32 ".",
+				plic->id, plic->gsi_base);
+		}
+		if (hdr->type == FWTS_MADT_APLIC) {
+			if (body < (ssize_t)sizeof(fwts_acpi_madt_aplic)) {
+				fwts_warning(fw,
+					"AML_100: MADT APLIC entry is truncated "
+					"(%zd bytes, need %zu). "
+					"The correlation check was not completed.",
+					body, sizeof(fwts_acpi_madt_aplic));
+				return FWTS_ERROR;
+			}
+			fwts_acpi_madt_aplic *aplic = (fwts_acpi_madt_aplic *)data;
+
+			if (method_brsi_aml100_intc_add(&ctx->intc_list,
+				METHOD_BRSI_INTC_APLIC, aplic->gsi_base) != FWTS_OK) {
+				fwts_warning(fw,
+					"AML_100: could not record MADT APLIC "
+					"gsi_base=0x%" PRIx32 ". "
+					"The correlation check was not completed.",
+					aplic->gsi_base);
+				return FWTS_ERROR;
+			}
+			fwts_log_info(fw,
+				"AML_100: MADT APLIC id=%u gsi_base=0x%" PRIx32 ".",
+				aplic->id, aplic->gsi_base);
+		}
+
+		data += body;
+		length -= body;
+	}
+
+	if (length) {
+		fwts_warning(fw,
+			"AML_100: MADT has %zd trailing bytes. "
+			"The correlation check was not completed.",
+			length);
+		return FWTS_ERROR;
+	}
+
+	return FWTS_OK;
+}
+
+static ACPI_STATUS method_brsi_aml100_walk(
+	ACPI_HANDLE handle,
+	UINT32 nesting_level,
+	void *context,
+	void **return_value)
+{
+	const char *kind;
+	const char *hid;
+
+	method_brsi_aml100_ctx *ctx = context;
+	method_brsi_aml100_intc *hit = NULL;
+	fwts_list_link *item;
+	char device_path[128];
+	uint64_t gsb = 0;
+	ACPI_STATUS status;
+
+	FWTS_UNUSED(nesting_level);
+	FWTS_UNUSED(return_value);
+
+	kind = method_brsi_aml100_intc_kind(ctx->type);
+	hid = method_brsi_aml100_intc_hid(ctx->type);
+
+	method_brsi_acpi_fullname(handle, device_path, sizeof(device_path));
+
+	fwts_log_info(ctx->fw, "AML_100: found %s %s (HID %s).",
+		kind, device_path, hid);
+
+	status = method_brsi_eval(handle, "_GSB", NULL, 0, &gsb ,NULL);
+	if (status == AE_NOT_FOUND) {
+		fwts_log_info(ctx->fw,
+			"AML_100: %s has no _GSB. AML_080 reports a missing "
+			"_GSB; this device is not used to match a MADT entry.",
+			device_path);
+		return AE_OK;
+	}
+	if (ACPI_FAILURE(status)) {
+		fwts_log_warning(ctx->fw,
+			"AML_100: %s._GSB failed to evaluate (%s).",
+			device_path, AcpiFormatException(status));
+		return status;
+	}
+
+	fwts_log_info(ctx->fw, "AML_100: %s._GSB = 0x%" PRIx64 ".",
+		device_path, gsb);
+
+	fwts_list_foreach(item, &ctx->intc_list) {
+		method_brsi_aml100_intc *ic =
+			fwts_list_data(method_brsi_aml100_intc *, item);
+
+		if (ic->type != ctx->type)
+			continue;
+
+		if (ic->gsi_base != gsb)
+			continue;
+
+		hit = ic;
+		break;
+	}
+
+	if (hit == NULL) {
+		fwts_log_info(ctx->fw,
+			"AML_100: %s has no MADT %s entry with GSI base "
+			"0x%" PRIx64 ".",
+			device_path, kind, gsb);
+		return AE_OK;
+	}
+
+	if (hit->matched)
+		fwts_log_warning(ctx->fw,
+			"AML_100: MADT %s gsi_base=0x%" PRIx32
+			" matches more than one namespace device.",
+			kind, hit->gsi_base);
+
+	hit->matched = true;
+	fwts_log_info(ctx->fw,
+		"AML_100: %s matches MADT %s gsi_base=0x%" PRIx32 ".",
+		device_path, kind, hit->gsi_base);
+
+	return AE_OK;
+}
+
+static unsigned int method_brsi_aml100_unmatched(
+	fwts_framework *fw,
+	fwts_list *list)
+{
+	fwts_list_link *item;
+	unsigned int n = 0;
+
+	fwts_list_foreach(item, list) {
+		method_brsi_aml100_intc *ic =
+			fwts_list_data(method_brsi_aml100_intc *, item);
+
+		if (ic->matched)
+			continue;
+
+		fwts_log_error(fw,
+			"AML_100: MADT %s gsi_base=0x%" PRIx32
+			" has no namespace device. PLIC/APLIC namespace "
+			"devices MUST be present whenever corresponding "
+			"MADT entries are present.",
+			method_brsi_aml100_intc_kind(ic->type), ic->gsi_base);
+		n++;
+	}
+
+	return n;
+}
+
+static int method_brsi_aml100(fwts_framework *fw)
+{
+	method_brsi_aml100_ctx ctx;
+	unsigned int intc_cnt;
+	unsigned int missing;
+	ACPI_STATUS status;
+
+	if (fwts_acpi_find_table(fw, "APIC", 0, &mtable) != FWTS_OK) {
+		fwts_skipped(fw,
+			"AML_100: could not load the MADT; skipping.");
+		return FWTS_OK;
+	}
+
+	if (!mtable || mtable->length == 0) {
+		fwts_skipped(fw,
+			"AML_100: MADT is absent; skipping.");
+		return FWTS_OK;
+	}
+	/*
+	 * AML_100: a PLIC (RSCV0001) / APLIC (RSCV0002) namespace
+	 * device MUST exist for every corresponding MADT entry.
+	 * Match namespace _GSB to MADT GsiBase.
+	 */
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.fw = fw;
+
+	if (method_brsi_aml100_collect_intc(fw, &ctx) != FWTS_OK)
+		goto done;
+
+	intc_cnt = fwts_list_len(&ctx.intc_list);
+	if (intc_cnt == 0) {
+		fwts_skipped(fw,
+			"AML_100: no MADT PLIC or APLIC entries; skipping.");
+		goto done;
+	}
+
+	ctx.type = METHOD_BRSI_INTC_PLIC;
+	status = AcpiGetDevices(method_brsi_aml100_intc_hid(ctx.type),
+		method_brsi_aml100_walk, &ctx, NULL);
+
+	if (ACPI_SUCCESS(status) || status == AE_NOT_FOUND) {
+		ctx.type = METHOD_BRSI_INTC_APLIC;
+		status = AcpiGetDevices(method_brsi_aml100_intc_hid(ctx.type),
+			method_brsi_aml100_walk, &ctx, NULL);
+	}
+
+	if (ACPI_FAILURE(status) && status != AE_NOT_FOUND) {
+		fwts_warning(fw,
+			"AML_100: could not enumerate %s (HID %s) devices (%s). "
+			"The correlation check was not completed.",
+			method_brsi_aml100_intc_kind(ctx.type),
+			method_brsi_aml100_intc_hid(ctx.type),
+			AcpiFormatException(status));
+		goto done;
+	}
+
+	missing = method_brsi_aml100_unmatched(fw, &ctx.intc_list);
+
+	if (missing) {
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_100",
+			"%u of %u MADT PLIC/APLIC entries lack a matching "
+			"namespace device. PLIC/APLIC namespace devices "
+			"MUST be present whenever corresponding MADT "
+			"entries are present.",
+			missing, intc_cnt);
+	} else {
+		fwts_passed(fw,
+			"AML_100: all %u MADT PLIC/APLIC entries have a "
+			"matching namespace device via _GSB. PLIC/APLIC "
+			"namespace devices MUST be present whenever "
+			"corresponding MADT entries are present.",
+			intc_cnt);
+	}
+
+done:
+	fwts_list_free_items(&ctx.intc_list, free);
+	return FWTS_OK;
+}
+
 static int options_handler(
 	fwts_framework *fw,
 	int argc,
@@ -2781,6 +3121,8 @@ static fwts_framework_minor_test method_brsi_tests[] = {
 	  "AML_080: PLIC and APLIC devices MUST implement _GSB." },
 	{ method_brsi_aml090,
 	  "AML_090: RSCV0003 UART devices MUST implement UART device properties." },
+	{ method_brsi_aml100,
+	  "AML_100: PLIC/APLIC namespace devices MUST exist for MADT entries." },
 	{ NULL, NULL }
 };
 
