@@ -37,6 +37,7 @@
 #define HID_TAD			"ACPI000E"
 #define HID_PLIC		"RSCV0001"
 #define HID_APLIC		"RSCV0002"
+#define HID_UART		"RSCV0003"
 
 /* RISC-V FFH LPI entry method types (bits[63:60]). */
 #define LPI_FFH_TYPE_WFI		0x0
@@ -538,6 +539,14 @@ static ACPI_STATUS method_brsi_eval(
 	obj = buf.Pointer;
 	if (!strcmp(name, "_GRT")) {
 		if (obj->Type == ACPI_TYPE_BUFFER) {
+			if (integer)
+				*integer = 0;
+			if (ret_obj)
+				*ret_obj = obj;
+			return AE_OK;
+		}
+	} else if (!strcmp(name, "_DSD")) {
+		if (obj->Type == ACPI_TYPE_PACKAGE) {
 			if (integer)
 				*integer = 0;
 			if (ret_obj)
@@ -2441,6 +2450,280 @@ static int method_brsi_aml080(fwts_framework *fw)
 	return FWTS_OK;
 }
 
+/* Device Properties UUID: daffd814-6eba-4d8c-8a91-bc9bbf4aa301 */
+static const uint8_t dsd_devprop_uuid[16] = {
+	0x14, 0xd8, 0xff, 0xda, 0xba, 0x6e, 0x8c, 0x4d,
+	0x8a, 0x91, 0xbc, 0x9b, 0xbf, 0x4a, 0xa3, 0x01
+};
+
+typedef struct {
+	fwts_framework *fw;
+	unsigned int found;
+	unsigned int failed;
+	unsigned int clock_messing;
+	unsigned int clock_zero;
+} method_brsi_aml090_ctx;
+
+static bool method_brsi_aml090_dsd_uuid_match(const ACPI_OBJECT *obj)
+{
+	if (obj == NULL || obj->Type != ACPI_TYPE_BUFFER)
+		return false;
+	if (obj->Buffer.Length != sizeof(dsd_devprop_uuid))
+		return false;
+	return memcmp(obj->Buffer.Pointer, dsd_devprop_uuid,
+		sizeof(dsd_devprop_uuid)) == 0;
+}
+
+static void method_brsi_aml090_dsd_check(
+	fwts_framework *fw,
+	char *device_path,
+	ACPI_OBJECT *obj,
+	method_brsi_aml090_ctx *ctx)
+{
+	uint32_t i, j;
+	bool found_clk = false;
+	bool clock_zero = false;
+	int match_cnt = 0;
+
+	if (obj == NULL) {
+		ctx->failed++;
+		fwts_log_error(fw, "AML_090: %s._DSD did not return a Package.", device_path);
+		return;
+	}
+
+	if (obj->Package.Count & 1) {
+		ctx->failed++;
+		fwts_log_error(fw,
+			"AML_090: %s._DSD must contain UUID/data pairs "
+			"(even element count), got %" PRIu32 ".",
+			device_path, obj->Package.Count);
+		return;
+	}
+
+	for (i = 0; i < obj->Package.Count; i += 2) {
+		ACPI_OBJECT *uuid = &obj->Package.Elements[i];
+		ACPI_OBJECT *data = &obj->Package.Elements[i + 1];
+
+		if (!method_brsi_aml090_dsd_uuid_match(uuid))
+			continue;
+
+		match_cnt++;
+		if (match_cnt > 1) {
+			ctx->failed++;
+			fwts_log_error(fw,
+				"AML_090: %s._DSD contains more than one Device "
+				"Properties UUID "
+				"(daffd814-6eba-4d8c-8a91-bc9bbf4aa301).",
+				device_path);
+			return;
+		}
+
+		if (data->Type != ACPI_TYPE_PACKAGE) {
+			ctx->failed++;
+			fwts_log_error(fw,
+				"AML_090: %s._DSD Device Properties data is not "
+				"a Package.",
+				device_path);
+			return;
+		}
+
+		for (j = 0; j < data->Package.Count; j++) {
+			ACPI_OBJECT *prop = &data->Package.Elements[j];
+			ACPI_OBJECT *key, *val;
+			const char *keystr;
+			uint64_t valint;
+
+			if (prop->Type != ACPI_TYPE_PACKAGE ||
+			    prop->Package.Count != 2) {
+				ctx->failed++;
+				fwts_log_error(fw,
+					"AML_090: %s._DSD property %" PRIu32
+					" is not a 2-element Package.",
+					device_path, j);
+				return;
+			}
+
+			key = &prop->Package.Elements[0];
+			val = &prop->Package.Elements[1];
+
+			if (key == NULL ||
+			    key->Type != ACPI_TYPE_STRING || key->String.Pointer == NULL) {
+				ctx->failed++;
+				fwts_log_error(fw,
+					"AML_090: %s._DSD property %" PRIu32
+					" key is not a String.",
+					device_path, j);
+				return;
+			}
+			keystr = key->String.Pointer;
+
+			if (strcmp(keystr, "clock-frequency") != 0 &&
+			    strcmp(keystr, "reg-offset") != 0 &&
+			    strcmp(keystr, "reg-shift") != 0 &&
+			    strcmp(keystr, "reg-io-width") != 0 &&
+			    strcmp(keystr, "fifo-size") != 0)
+				continue;
+
+			if (val == NULL || val->Type != ACPI_TYPE_INTEGER) {
+				ctx->failed++;
+				fwts_log_error(fw,
+					"AML_090: %s._DSD property \"%s\" is not "
+					"an Integer.",
+					device_path, keystr);
+				return;
+			}
+			valint = val->Integer.Value;
+
+			fwts_log_info(fw,
+				"AML_090: %s._DSD \"%s\" = %" PRIu64 ".",
+				device_path, keystr, valint);
+
+			if (strcmp(keystr, "clock-frequency") == 0) {
+				found_clk = true;
+				if (valint == 0) {
+					clock_zero = true;
+					fwts_log_warning(fw,
+						"AML_090: %s._DSD clock-frequency "
+						"is 0; baud rate cannot be set.",
+						device_path);
+				}
+			}
+
+			if (strcmp(keystr, "reg-io-width") == 0) {
+				if (valint != 1 && valint != 2 &&
+						valint != 4 && valint != 8) {
+					ctx->failed++;
+					fwts_log_error(fw,
+						"AML_090: %s._DSD reg-io-width "
+						"must be 1, 2, 4 or 8.",
+						device_path);
+					return;
+				}
+			}
+		}
+	}
+
+	if (match_cnt > 0) {
+		if (!found_clk)
+			ctx->clock_messing++;
+		if (clock_zero)
+			ctx->clock_zero++;
+		return;
+	}
+
+	ctx->failed++;
+	fwts_log_error(fw,
+		"AML_090: %s._DSD has no Device Properties UUID "
+		"(daffd814-6eba-4d8c-8a91-bc9bbf4aa301).",
+		device_path);
+}
+
+static ACPI_STATUS method_brsi_uart_walk(
+	ACPI_HANDLE handle,
+	UINT32 nesting_level,
+	void *context,
+	void **return_value)
+{
+	method_brsi_aml090_ctx *ctx = context;
+	char device_path[128];
+	ACPI_OBJECT *dsd_obj = NULL;
+	ACPI_STATUS status;
+
+	FWTS_UNUSED(nesting_level);
+	FWTS_UNUSED(return_value);
+
+	ctx->found++;
+
+	method_brsi_acpi_fullname(handle, device_path, sizeof(device_path));
+
+	fwts_log_info(ctx->fw, "AML_090: found UART %s (HID %s).",
+		device_path, HID_UART);
+
+	status = method_brsi_eval(handle, "_DSD", NULL, 0, NULL, &dsd_obj);
+	if (status == AE_NOT_FOUND || status == AE_TYPE) {
+		if (status == AE_NOT_FOUND)
+			fwts_log_error(ctx->fw,
+				"AML_090: %s._DSD is mandatory but missing.",
+				device_path);
+		else
+			fwts_log_error(ctx->fw,
+				"AML_090: %s._DSD did not return a Package.",
+				device_path);
+		ctx->failed++;
+	} else if (ACPI_FAILURE(status)) {
+		fwts_log_warning(ctx->fw,
+			"AML_090: %s._DSD failed to evaluate (%s).",
+			device_path, AcpiFormatException(status));
+		return status;
+	} else {
+		method_brsi_aml090_dsd_check(ctx->fw, device_path, dsd_obj, ctx);
+		free(dsd_obj);
+	}
+
+	return AE_OK;
+}
+
+static int method_brsi_aml090(fwts_framework *fw)
+{
+	method_brsi_aml090_ctx ctx;
+	ACPI_STATUS status;
+
+	/*
+	 * AML_090: RSCV0003 UART devices must implement the UART device
+	 * properties (BRS acpi-prop.adoc) via _DSD Device Properties UUID.
+	 * clock-frequency may be zero; that precludes setting the baud rate.
+	 */
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.fw = fw;
+
+	status = AcpiGetDevices(HID_UART, method_brsi_uart_walk, &ctx, NULL);
+	if (ACPI_FAILURE(status) && status != AE_NOT_FOUND) {
+		fwts_warning(fw,
+			"AML_090: could not enumerate UART (HID %s) devices (%s). "
+			"The _DSD check was not completed.",
+			HID_UART, AcpiFormatException(status));
+		return FWTS_OK;
+	}
+
+	if (ctx.found == 0) {
+		fwts_skipped(fw,
+			"AML_090: no UART device (HID %s) found; UART "
+			"properties are required on those objects when they "
+			"exist.",
+			HID_UART);
+		return FWTS_OK;
+	}
+
+	if (ctx.failed)
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_090_DSD",
+			"%u of %u UART device(s) (HID %s) have a malformed "
+			"_DSD Device Properties package (missing, wrong type, "
+			"duplicate UUID, or invalid reg-io-width).",
+			ctx.failed, ctx.found, HID_UART);
+
+	if (ctx.clock_messing)
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_090_CLOCK",
+			"%u of %u UART device(s) (HID %s) have no "
+			"clock-frequency property.",
+			ctx.clock_messing, ctx.found, HID_UART);
+
+	if (ctx.clock_zero)
+		fwts_warning(fw,
+			"AML_090: %u of %u UART device(s) (HID %s) have "
+			"clock-frequency of 0; baud rate cannot be set.",
+			ctx.clock_zero, ctx.found, HID_UART);
+
+	if (ctx.failed || ctx.clock_messing || ctx.clock_zero)
+		return FWTS_OK;
+
+	fwts_passed(fw,
+		"AML_090: %u UART device(s) (HID %s) implement "
+		"UART device properties in _DSD.",
+		ctx.found, HID_UART);
+
+	return FWTS_OK;
+}
+
 static int options_handler(
 	fwts_framework *fw,
 	int argc,
@@ -2496,6 +2779,8 @@ static fwts_framework_minor_test method_brsi_tests[] = {
 	  "AML_070: TAD MUST work in fwts ACPICA without kernel bus drivers." },
 	{ method_brsi_aml080,
 	  "AML_080: PLIC and APLIC devices MUST implement _GSB." },
+	{ method_brsi_aml090,
+	  "AML_090: RSCV0003 UART devices MUST implement UART device properties." },
 	{ NULL, NULL }
 };
 
