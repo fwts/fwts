@@ -2,7 +2,7 @@
 .\" First parameter, NAME, should be all caps
 .\" Second parameter, SECTION, should be 1-8, maybe w/ subsection
 .\" other parameters are allowed: see man(7), man(1)
-.TH FWTS 1 "7 January, 2026"
+.TH FWTS 1 "13 December, 2026"
 .\" Please adjust this date whenever revising the manpage.
 .\"
 .\" Some roff macros, for reference:
@@ -103,6 +103,12 @@ when graphics were not exposed this way. After ExitBootServices the protocol
 is gone, so fwts cannot observe it. Supply this option when GOP was
 available; a missing SPCR is then not a failure. Without this option and
 without an SPCR table, the test reports that the GOP status is unknown.
+.TP
+.B \-\-brs\-i\-no\-os\-perf\-ctrl
+declare that the platform has no OS-directed hart performance control.
+Used by the RISC-V BRS-I method test (AML_040). If no per-hart
+object has a usable _CPC, AML_040 warns. With this option, that
+case is skipped. A malformed _CPC is still a failure.
 .TP
 .B \-\-clog
 specify a coreboot logfile dump.

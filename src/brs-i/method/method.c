@@ -26,8 +26,39 @@
 #define HID_ECAM		"PNP0A08"
 #define HID_CPU			"ACPI0007"
 
+/* Generic Register Descriptor (ACPI 6.4.3.7): 0x82 + length word + 12-byte GAS. */
+#define AML_GENERIC_REG_DESC		0x82
+#define AML_GENERIC_REG_MIN_LEN		15
+#define ACPI_ADR_SPACE_FFH		0x7F
+#define CPPC_FFH_TYPE_SBI		0x1
+#define CPPC_FFH_TYPE_CSR		0x2
+
+#define CPPC_V2_REV			2
+#define CPPC_V3_REV			3
+#define CPPC_V4_REV			4
+#define CPPC_V2_NUM_ENT			21
+#define CPPC_V3_NUM_ENT			23
+#define CPPC_V4_NUM_ENT			25
+
+/* Indices into the _CPC package (ACPI 8.4.6.1). */
+#define CPC_IDX_NUM_ENTRIES		0
+#define CPC_IDX_REVISION		1
+#define CPC_IDX_HIGHEST_PERF		2
+#define CPC_IDX_NOMINAL_PERF		3
+#define CPC_IDX_LOW_NONLINEAR_PERF	4
+#define CPC_IDX_LOWEST_PERF		5
+#define CPC_IDX_DESIRED_PERF		7
+#define CPC_IDX_MIN_PERF		8
+#define CPC_IDX_MAX_PERF		9
+#define CPC_IDX_REF_CTR			13
+#define CPC_IDX_DELIVERED_CTR		14
+#define CPC_IDX_AUTO_SEL		17
+#define CPC_IDX_AUTO_ACT_WINDOW		18
+#define CPC_IDX_ENERGY_PERF		19
+
 static fwts_acpi_table_info *mtable;
 static bool acpi_initialized;
+static bool no_os_perf_ctrl;
 
 static int method_brsi_init(fwts_framework *fw)
 {
@@ -624,6 +655,706 @@ static int method_brsi_aml030(fwts_framework *fw)
 	return FWTS_OK;
 }
 
+
+typedef struct {
+	fwts_framework *fw;
+	unsigned int harts;
+	unsigned int with_cpc;
+	unsigned int legacy;
+	unsigned int failed;
+	unsigned int unsupported_rev;
+} method_brsi_aml040_ctx;
+
+/*
+ * Parse an AML Generic Register Descriptor Buffer into a GAS.
+ * A NULL register is SystemMemory with width/offset/access/address all 0.
+ */
+static bool method_brsi_parse_generic_reg(
+	const ACPI_OBJECT *obj,
+	fwts_acpi_gas *gas,
+	bool *is_null)
+{
+	uint8_t *p;
+
+	if (obj == NULL || obj->Type != ACPI_TYPE_BUFFER ||
+	    obj->Buffer.Pointer == NULL ||
+	    obj->Buffer.Length < AML_GENERIC_REG_MIN_LEN)
+		return false;
+
+	p = obj->Buffer.Pointer;
+	if (p[0] != AML_GENERIC_REG_DESC)
+		return false;
+
+	memcpy(gas, p + 3, sizeof(*gas));
+	*is_null = (gas->address_space_id == 0 &&
+		    gas->register_bit_width == 0 &&
+		    gas->register_bit_offset == 0 &&
+		    gas->access_width == 0 &&
+		    gas->address == 0);
+	return true;
+}
+
+static bool method_brsi_aml040_cpc_perf_usable(
+	fwts_framework *fw,
+	const char *path,
+	const char *field,
+	const ACPI_OBJECT *obj)
+{
+	fwts_acpi_gas gas;
+	bool is_null = true;
+
+	if (obj->Type == ACPI_TYPE_INTEGER) {
+		if (obj->Integer.Value == 0) {
+			fwts_log_error(fw,
+				"AML_040: %s.%s is Integer 0 (unsupported).",
+				path, field);
+			return false;
+		}
+		fwts_log_info(fw,
+			"AML_040: %s.%s = Integer 0x%" PRIx64 ".",
+			path, field, (uint64_t)obj->Integer.Value);
+		return true;
+	}
+
+	if (!method_brsi_parse_generic_reg(obj, &gas, &is_null) || is_null) {
+		fwts_log_error(fw,
+			"AML_040: %s.%s is missing, malformed or a NULL "
+			"register.",
+			path, field);
+		return false;
+	}
+
+	fwts_log_info(fw,
+		"AML_040: %s.%s register space=0x%" PRIx8
+		" width=%u addr=0x%" PRIx64 ".",
+		path, field, gas.address_space_id,
+		gas.register_bit_width, (uint64_t)gas.address);
+	return true;
+}
+
+static bool method_brsi_aml040_cpc_reg_usable(
+	fwts_framework *fw,
+	const char *path,
+	const char *field,
+	const ACPI_OBJECT *obj)
+{
+	fwts_acpi_gas gas;
+	bool is_null = true;
+
+	if (!method_brsi_parse_generic_reg(obj, &gas, &is_null)) {
+		fwts_log_error(fw,
+			"AML_040: %s.%s is not a Generic Register Descriptor.",
+			path, field);
+		return false;
+	}
+	if (is_null) {
+		fwts_log_error(fw,
+			"AML_040: %s.%s is a NULL register; OSPM cannot use it.",
+			path, field);
+		return false;
+	}
+
+	fwts_log_info(fw,
+		"AML_040: %s.%s register space=0x%" PRIx8
+		" width=%u addr=0x%" PRIx64 ".",
+		path, field, gas.address_space_id,
+		gas.register_bit_width, (uint64_t)gas.address);
+
+	/*
+	 * RISC-V FFH: FFixedHW descriptors must use Table 5/6 encoding
+	 * (SBI CPPC type 0x1 or CSR type 0x2). Other spaces (SystemMemory)
+	 * are allowed by ACPI and not forbidden by BRS AML_040.
+	 */
+	if (gas.address_space_id == ACPI_ADR_SPACE_FFH) {
+		uint64_t addr = gas.address;
+		uint8_t type = (addr >> 60) & 0xf;
+		uint32_t mid = (addr >> 32) & 0xfffffff;
+
+		if (gas.register_bit_width != 64 ||
+		    gas.register_bit_offset != 0 ||
+		    gas.access_width != 4) {
+			fwts_log_error(fw,
+				"AML_040: %s.%s FFixedHW descriptor must be "
+				"64-bit, offset 0, AccessSize QWord.",
+				path, field);
+			return false;
+		}
+		if (mid != 0) {
+			fwts_log_error(fw,
+				"AML_040: %s.%s FFixedHW bits[59:32] must be 0.",
+				path, field);
+			return false;
+		}
+		if (type != CPPC_FFH_TYPE_SBI && type != CPPC_FFH_TYPE_CSR) {
+			fwts_log_error(fw,
+				"AML_040: %s.%s FFixedHW type 0x%x is reserved "
+				"(want 0x1 SBI CPPC or 0x2 CSR).",
+				path, field, type);
+			return false;
+		}
+		if (type == CPPC_FFH_TYPE_CSR && ((addr >> 12) & 0xfffff) != 0) {
+			fwts_log_error(fw,
+				"AML_040: %s.%s CSR FFixedHW bits[31:12] "
+				"must be 0.",
+				path, field);
+			return false;
+		}
+	}
+
+	return true;
+}
+
+static ACPI_STATUS method_brsi_aml040_cpc_check(
+	method_brsi_aml040_ctx *ctx,
+	ACPI_HANDLE handle,
+	const char *path)
+{
+	const ACPI_OBJECT *auto_sel;
+	ACPI_BUFFER buf = { ACPI_ALLOCATE_BUFFER, NULL };
+	uint64_t nent, rev, expected = 0;
+	fwts_framework *fw = ctx->fw;
+	bool is_null = true;
+	ACPI_STATUS status;
+	ACPI_OBJECT *obj;
+	fwts_acpi_gas gas;
+
+	status = AcpiEvaluateObject(handle, "_CPC", NULL, &buf);
+	if (status == AE_NOT_FOUND) {
+		return AE_OK;
+	} else if (ACPI_FAILURE(status)) {
+		fwts_log_warning(fw,
+			"AML_040: %s._CPC failed to evaluate (%s).",
+			path, AcpiFormatException(status));
+		return status;
+	}
+
+	obj = buf.Pointer;
+	if (!obj)
+		goto FAILED;
+
+	if (obj->Type != ACPI_TYPE_PACKAGE || obj->Package.Count < 2) {
+		fwts_log_error(fw,
+			"AML_040: %s._CPC is not a usable Package (type %u, "
+			"count=%u); see the generic method _CPC test.",
+			path, obj->Type, obj->Type == ACPI_TYPE_PACKAGE ?
+				obj->Package.Count : 0);
+		goto FAILED;
+	}
+
+	if (obj->Package.Elements[CPC_IDX_NUM_ENTRIES].Type != ACPI_TYPE_INTEGER) {
+		fwts_log_error(fw,
+			"AML_040: %s._CPC NumEntries is not an Integer (type %u).",
+			path, obj->Package.Elements[CPC_IDX_NUM_ENTRIES].Type);
+		goto FAILED;
+	}
+
+	if (obj->Package.Elements[CPC_IDX_REVISION].Type != ACPI_TYPE_INTEGER) {
+		fwts_log_error(fw,
+			"AML_040: %s._CPC Revision is not an Integer (type %u).",
+			path, obj->Package.Elements[CPC_IDX_REVISION].Type);
+		goto FAILED;
+	}
+
+	nent = obj->Package.Elements[CPC_IDX_NUM_ENTRIES].Integer.Value;
+	rev = obj->Package.Elements[CPC_IDX_REVISION].Integer.Value ;
+
+	if (nent != obj->Package.Count) {
+		fwts_log_error(fw,
+			"AML_040: %s._CPC NumEntries (%" PRIu64 ") does not match "
+			"the package count (%u).",
+			path, nent, obj->Package.Count);
+		goto FAILED;
+	} else {
+		fwts_log_info(fw,
+			"AML_040: %s._CPC revision=%" PRIu64 " entries=%" PRIu64
+			" (package count %u).",
+			path, rev, nent, obj->Package.Count);
+	}
+
+	if (rev < CPPC_V2_REV) {
+		fwts_log_error(fw,
+			"AML_040: %s._CPC revision %" PRIu64
+			" is below 2. Linux does not support this _CPC revision.",
+			path, rev);
+		ctx->unsupported_rev++;
+		free(buf.Pointer);
+		return AE_OK;
+	} else if (rev == CPPC_V2_REV)
+		expected = CPPC_V2_NUM_ENT;
+	else if (rev == CPPC_V3_REV)
+		expected = CPPC_V3_NUM_ENT;
+	else if (rev >= CPPC_V4_REV)
+		expected = CPPC_V4_NUM_ENT;
+
+	if (rev > CPPC_V4_REV) {
+		if (expected && nent <= expected) {
+			fwts_log_error(fw,
+				"AML_040: %s._CPC revision %" PRIu64
+				" has %" PRIu64 " entries. A revision newer than 4 "
+				"must contain more than %u entries.",
+				path, rev, nent, CPPC_V4_NUM_ENT);
+			goto FAILED;
+		}
+	} else {
+		if (expected && nent != expected) {
+			fwts_log_error(fw,
+				"AML_040: %s._CPC revision %" PRIu64
+				" has %" PRIu64 " entries, expected %" PRIu64 ".",
+				path, rev, nent, expected);
+			goto FAILED;
+		}
+	}
+
+	/* Required fields go up to the Delivered counter (index 14). */
+	if (obj->Package.Count < CPC_IDX_DELIVERED_CTR) {
+		fwts_log_error(fw,
+			"AML_040: %s._CPC package too short (count=%u, need >%u) "
+			"to contain Highest/Nominal/LowestNonlinear/LowestPerformance "
+			"and the Reference/Delivered counter registers.",
+			path, obj->Package.Count, CPC_IDX_DELIVERED_CTR);
+		goto FAILED;
+	}
+
+	if (!method_brsi_aml040_cpc_perf_usable(fw, path, "HighestPerformance",
+		&obj->Package.Elements[CPC_IDX_HIGHEST_PERF]))
+		goto FAILED;
+	if (!method_brsi_aml040_cpc_perf_usable(fw, path, "NominalPerformance",
+		&obj->Package.Elements[CPC_IDX_NOMINAL_PERF]))
+		goto FAILED;
+	if (!method_brsi_aml040_cpc_perf_usable(fw, path, "LowestNonlinearPerformance",
+		&obj->Package.Elements[CPC_IDX_LOW_NONLINEAR_PERF]))
+		goto FAILED;
+	if (!method_brsi_aml040_cpc_perf_usable(fw, path, "LowestPerformance",
+		&obj->Package.Elements[CPC_IDX_LOWEST_PERF]))
+		goto FAILED;
+	if (!method_brsi_aml040_cpc_reg_usable(fw, path,
+		"ReferencePerformanceCounterRegister",
+		&obj->Package.Elements[CPC_IDX_REF_CTR]))
+		goto FAILED;
+	if (!method_brsi_aml040_cpc_reg_usable(fw, path,
+		"DeliveredPerformanceCounterRegister",
+		&obj->Package.Elements[CPC_IDX_DELIVERED_CTR]))
+		goto FAILED;
+
+	/*
+	 * A NULL Autonomous Selection Enable register means the platform
+	 * has no autonomous mode, so OSPM writes Desired Performance.
+	 * A real register means autonomous mode is provided, and that
+	 * control set must be usable. Do not read the register value.
+	 */
+	auto_sel = &obj->Package.Elements[CPC_IDX_AUTO_SEL];
+
+	if (!method_brsi_parse_generic_reg(auto_sel, &gas, &is_null)) {
+		fwts_log_error(fw,
+			"AML_040: %s.AutonomousSelectionEnable is not a "
+			"Generic Register Descriptor.",
+			path);
+		goto FAILED;
+	}
+	if (is_null) {
+		if (!method_brsi_aml040_cpc_reg_usable(fw, path,
+			"DesiredPerformanceRegister",
+			&obj->Package.Elements[CPC_IDX_DESIRED_PERF]))
+			goto FAILED;
+	} else if (!method_brsi_aml040_cpc_reg_usable(fw, path,
+			"AutonomousSelectionEnable", auto_sel) ||
+		   !method_brsi_aml040_cpc_reg_usable(fw, path,
+			"MinimumPerformanceRegister",
+			&obj->Package.Elements[CPC_IDX_MIN_PERF]) ||
+		   !method_brsi_aml040_cpc_reg_usable(fw, path,
+			"MaximumPerformanceRegister",
+			&obj->Package.Elements[CPC_IDX_MAX_PERF]) ||
+		   !method_brsi_aml040_cpc_reg_usable(fw, path,
+			"AutonomousActivityWindowRegister",
+			&obj->Package.Elements[CPC_IDX_AUTO_ACT_WINDOW]) ||
+		   !method_brsi_aml040_cpc_reg_usable(fw, path,
+			"EnergyPerformancePreferenceRegister",
+			&obj->Package.Elements[CPC_IDX_ENERGY_PERF])) {
+		goto FAILED;
+	}
+
+	ctx->with_cpc++;
+	free(buf.Pointer);
+	return AE_OK;
+FAILED:
+	ctx->failed++;
+	free(buf.Pointer);
+	return AE_OK;
+}
+
+static ACPI_STATUS method_brsi_aml040_walk(
+	ACPI_HANDLE handle,
+	UINT32 nesting_level,
+	void *context,
+	void **return_value)
+{
+	method_brsi_aml040_ctx *ctx = context;
+	char device_path[128];
+	ACPI_STATUS status;
+
+	FWTS_UNUSED(nesting_level);
+	FWTS_UNUSED(return_value);
+
+	ctx->harts++;
+	method_brsi_acpi_fullname(handle, device_path, sizeof(device_path));
+
+	fwts_log_info(ctx->fw, "AML_040: found per-hart device %s.",
+		device_path);
+
+	status = method_brsi_aml040_cpc_check(ctx, handle, device_path);
+	if (status == AE_NOT_FOUND) {
+		ACPI_HANDLE pct_handle = NULL;
+		ACPI_HANDLE pss_handle = NULL;
+		ACPI_HANDLE ppc_handle = NULL;
+
+		if ((ACPI_SUCCESS(AcpiGetHandle(handle, "_PCT", &pct_handle)) &&
+		     pct_handle) ||
+		    (ACPI_SUCCESS(AcpiGetHandle(handle, "_PSS", &pss_handle)) &&
+		     pss_handle) ||
+		    (ACPI_SUCCESS(AcpiGetHandle(handle, "_PPC", &ppc_handle)) &&
+		     ppc_handle)) {
+			ctx->legacy++;
+			fwts_log_error(ctx->fw,
+				"AML_040: %s has no _CPC but has _PCT, _PSS, "
+				"or _PPC.",
+				device_path);
+		}
+	}
+
+	return status;
+}
+
+/* OSC_SB_CPCV2_SUPPORT from Linux include/linux/acpi.h */
+#define OSC_SB_CPCV2_SUPPORT	0x00000040
+
+/*
+ * \_SB._OSC return status DWORD (ACPI 6.6 §6.2.12).
+ * Same values as Linux include/linux/acpi.h.
+ * Bit 0, OSC_QUERY_ENABLE, is the query flag this call sets.
+ * Firmware may echo it or clear it. It is not an error.
+ */
+#define OSC_QUERY_ENABLE		0x00000001
+#define OSC_REQUEST_ERROR		0x00000002
+#define OSC_INVALID_UUID_ERROR		0x00000004
+#define OSC_INVALID_REVISION_ERROR	0x00000008
+#define OSC_CAPABILITIES_MASK_ERROR	0x00000010
+
+/* Platform-Wide OSPM Capabilities _OSC UUID: 0811B06E-4A27-44F9-8D60-3CBBC22E7B48 */
+static uint8_t osc_ospm_uuid[16] = {
+	0x6e, 0xb0, 0x11, 0x08, 0x27, 0x4a, 0xf9, 0x44,
+	0x8d, 0x60, 0x3c, 0xbb, 0xc2, 0x2e, 0x7b, 0x48
+};
+
+/*
+ * One \_SB._OSC evaluation.
+ * FWTS_TRUE: status DWORD is usable; *status_dw and *caps_out are set.
+ *   Capabilities-masked may still be set.
+ * FWTS_FALSE: \_SB._OSC is absent.
+ * FWTS_BOOL_ERROR: support could not be determined. fwts_warning
+ *   has already been called.
+ * phase is "query" or "negotiation".
+ */
+static fwts_bool method_brsi_eval_osc(
+	fwts_framework *fw,
+	const char *tag,
+	const char *what,
+	const char *phase,
+	uint32_t dword0,
+	uint32_t cap,
+	uint32_t *status_dw,
+	uint32_t *caps_out)
+{
+	ACPI_STATUS status;
+	ACPI_OBJECT args[4];
+	ACPI_OBJECT_LIST arg_list = { 4, args };
+	ACPI_BUFFER buf = { ACPI_ALLOCATE_BUFFER, NULL };
+	ACPI_OBJECT *ret;
+	uint32_t cap_in[2] = { dword0, cap };
+	uint32_t err;
+
+	args[0].Type = ACPI_TYPE_BUFFER;
+	args[0].Buffer.Length = 16;
+	args[0].Buffer.Pointer = (uint8_t *)osc_ospm_uuid;
+
+	args[1].Type = ACPI_TYPE_INTEGER;
+	args[1].Integer.Value = 1;		/* Revision */
+
+	args[2].Type = ACPI_TYPE_INTEGER;
+	args[2].Integer.Value = 2;		/* Count of capabilities DWORDs */
+
+	args[3].Type = ACPI_TYPE_BUFFER;
+	args[3].Buffer.Length = sizeof(cap_in);
+	args[3].Buffer.Pointer = (uint8_t *)cap_in;
+
+	status = AcpiEvaluateObject(NULL, "\\_SB._OSC", &arg_list, &buf);
+	if (status == AE_NOT_FOUND) {
+		fwts_log_error(fw,
+			"%s: \\_SB._OSC is not present; "
+			"%s was not acknowledged.",
+			tag, what);
+		if (buf.Pointer)
+			free(buf.Pointer);
+		return FWTS_FALSE;
+	}
+	if (ACPI_FAILURE(status)) {
+		fwts_warning(fw,
+			"%s: \\_SB._OSC %s evaluation failed (%s); "
+			"%s support could not be determined.",
+			tag, phase, AcpiFormatException(status), what);
+		if (buf.Pointer)
+			free(buf.Pointer);
+		return FWTS_BOOL_ERROR;
+	}
+	if (!buf.Pointer) {
+		fwts_warning(fw,
+			"%s: \\_SB._OSC %s did not return a status DWORD; "
+			"%s support could not be determined.",
+			tag, phase, what);
+		return FWTS_BOOL_ERROR;
+	}
+
+	ret = buf.Pointer;
+	if (ret->Type != ACPI_TYPE_BUFFER ||
+	    ret->Buffer.Length < 8 ||
+	    !ret->Buffer.Pointer) {
+		fwts_warning(fw,
+			"%s: \\_SB._OSC %s did not return a status DWORD; "
+			"%s support could not be determined.",
+			tag, phase, what);
+		free(buf.Pointer);
+		return FWTS_BOOL_ERROR;
+	}
+
+	err = ((uint32_t *)ret->Buffer.Pointer)[0];
+	*caps_out = ((uint32_t *)ret->Buffer.Pointer)[1];
+	*status_dw = err;
+	free(buf.Pointer);
+
+	if (err & (OSC_REQUEST_ERROR | OSC_INVALID_UUID_ERROR |
+		   OSC_INVALID_REVISION_ERROR)) {
+		if (err & OSC_INVALID_UUID_ERROR)
+			fwts_log_error(fw,
+				"%s: \\_SB._OSC %s status 0x%x: unrecognized UUID.",
+				tag, phase, err);
+		if (err & OSC_INVALID_REVISION_ERROR)
+			fwts_log_error(fw,
+				"%s: \\_SB._OSC %s status 0x%x: unrecognized revision.",
+				tag, phase, err);
+		if (err & OSC_REQUEST_ERROR)
+			fwts_log_error(fw,
+				"%s: \\_SB._OSC %s status 0x%x: request failed.",
+				tag, phase, err);
+		fwts_warning(fw,
+			"%s: \\_SB._OSC %s status 0x%x is not a %s "
+			"acknowledgement.",
+			tag, phase, err, what);
+		fwts_advice(fw,
+			"\\_SB._OSC must accept the System Bus UUID "
+			"and revision 1. Status bits 1 (request "
+			"error), 2 (unrecognized UUID), and 3 "
+			"(unrecognized revision) invalidate the "
+			"returned capability bits.");
+		return FWTS_BOOL_ERROR;
+	}
+
+	if (err & OSC_CAPABILITIES_MASK_ERROR) {
+		fwts_log_info(fw,
+			"%s: \\_SB._OSC %s masked %s bits "
+			"(status 0x%x, requested 0x%x, granted 0x%x).",
+			tag, phase, what, err, cap, *caps_out & cap);
+	}
+
+	return FWTS_TRUE;
+}
+
+/*
+ * Negotiate a set of \_SB._OSC capability bits (ACPI 6.6 §6.2.12).
+ * Query with OSC_QUERY_ENABLE. While Capabilities Masked is set and
+ * the platform has dropped some requested bits, query again with the
+ * bits it left set. Then evaluate once with the query flag clear so
+ * that set can take effect. That call can change platform state.
+ * A query that grants nothing is not committed.
+ *
+ * *granted is the final set, always written. It is a subset of request,
+ * and may be 0.
+ * FWTS_TRUE: negotiation finished.
+ * FWTS_FALSE: \_SB._OSC is absent.
+ * FWTS_BOOL_ERROR: the method exists but the result could not be
+ * determined. fwts_warning has already been called.
+ * Compare with FWTS_TRUE / FWTS_FALSE. FWTS_BOOL_ERROR is -1.
+ *
+ * request: capability bits to offer (DWORD 2)
+ * granted: final bits still set after negotiation
+ * tag:     "AML_040" or "AML_050"
+ * what:    "CPPC v2" or "LPI"
+ */
+static fwts_bool method_brsi_negotiate_osc(
+	fwts_framework *fw,
+	uint32_t request,
+	uint32_t *granted,
+	const char *tag,
+	const char *what)
+{
+	fwts_bool result;
+	uint32_t current = request;
+	uint32_t err = 0;
+	uint32_t caps = 0;
+
+	*granted = 0;
+
+	while (current) {
+		result = method_brsi_eval_osc(fw, tag, what, "query",
+			OSC_QUERY_ENABLE, current, &err, &caps);
+		if (result != FWTS_TRUE)
+			return result;
+
+		caps &= current;
+		if (caps == current)
+			break;
+		current = caps;
+	}
+
+	if (current == 0) {
+		fwts_log_info(fw,
+			"%s: \\_SB._OSC query granted no %s capabilities "
+			"(requested 0x%x).",
+			tag, what, request);
+		return FWTS_TRUE;
+	}
+
+	result = method_brsi_eval_osc(fw, tag, what, "negotiation",
+		0, current, &err, &caps);
+	if (result != FWTS_TRUE)
+		return result;
+
+	*granted = caps & current;
+
+	fwts_log_info(fw,
+		"%s: \\_SB._OSC negotiated %s capabilities 0x%x "
+		"(requested 0x%x).",
+		tag, what, *granted, request);
+	return FWTS_TRUE;
+}
+
+static int method_brsi_aml040(fwts_framework *fw)
+{
+	method_brsi_aml040_ctx ctx;
+	ACPI_STATUS status;
+	fwts_bool osc;
+	uint32_t granted = 0;
+
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.fw = fw;
+
+	osc = method_brsi_negotiate_osc(fw,
+			OSC_SB_CPCV2_SUPPORT, &granted, "AML_040", "CPPC v2");
+
+	status = AcpiGetDevices(HID_CPU, method_brsi_aml040_walk, &ctx, NULL);
+	if (ACPI_SUCCESS(status) || status == AE_NOT_FOUND)
+		status = AcpiWalkNamespace(ACPI_TYPE_PROCESSOR, ACPI_ROOT_OBJECT, ACPI_UINT32_MAX,
+			  method_brsi_aml040_walk, NULL, &ctx, NULL);
+	if (ACPI_FAILURE(status) && status != AE_NOT_FOUND) {
+		fwts_warning(fw,
+			"AML_040: could not enumerate per-hart " HID_CPU
+			" or Processor() objects (%s). "
+			"The _CPC check was not completed.",
+			AcpiFormatException(status));
+		return FWTS_OK;
+	}
+
+	if (osc != FWTS_BOOL_ERROR && ((granted & OSC_SB_CPCV2_SUPPORT) == 0) &&
+	    ctx.with_cpc > 0 && !ctx.failed) {
+		fwts_warning(fw,
+			"AML_040: CPPC v2 objects are present but \\_SB._OSC "
+			"did not acknowledge the corresponding capability "
+			"bit (0x%x). Linux may ignore them.",
+			OSC_SB_CPCV2_SUPPORT);
+		fwts_advice(fw,
+			"Set the CPPC v2 bit in the capabilities returned by "
+			"\\_SB._OSC if the platform intends the OS to use it.");
+	}
+
+
+	if (ctx.harts == 0) {
+		fwts_skipped(fw,
+			"AML_040: no per-hart " HID_CPU " or Processor() "
+			"objects were found. The CPPC check was not performed.");
+	}
+
+	if (ctx.failed) {
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_040_CPC",
+			"%u of %u per-hart object(s) have a malformed or "
+			"invalid _CPC implementation.",
+			ctx.failed, ctx.harts);
+	}
+
+	if (ctx.unsupported_rev) {
+		fwts_warning(fw,
+			"AML_040: %u of %u per-hart object(s) have _CPC revision "
+			"below 2. Linux does not support _CPC revision 1.",
+			ctx.unsupported_rev, ctx.harts);
+	}
+
+	if (ctx.legacy)
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_040_PSTATE",
+			"%u per-hart object(s) have no _CPC but have "
+			"_PCT, _PSS, or _PPC.",
+			ctx.legacy);
+
+	if (ctx.harts == 0 || ctx.failed || ctx.unsupported_rev || ctx.legacy)
+		return FWTS_OK;
+
+	if (ctx.with_cpc == 0) {
+		if (no_os_perf_ctrl)
+			fwts_skipped(fw,
+				"AML_040: --brs-i-no-os-perf-ctrl specified; "
+				"platform does not support OS-directed "
+				"performance control.");
+		else
+			fwts_warning(fw,
+				"AML_040: no usable _CPC found. If the platform "
+				"does not support OS-directed performance control, "
+				"re-run with --brs-i-no-os-perf-ctrl.");
+	} else
+		fwts_passed(fw,
+			"AML_040: %u per-hart object(s) expose usable "
+			"CPPC (_CPC).",
+			ctx.with_cpc);
+
+	return FWTS_OK;
+}
+
+static int options_handler(
+	fwts_framework *fw,
+	int argc,
+	char * const argv[],
+	int option_char,
+	int long_index)
+{
+	FWTS_UNUSED(fw);
+	FWTS_UNUSED(argc);
+	FWTS_UNUSED(argv);
+
+	if (option_char == 0) {
+		switch (long_index) {
+		case 0:	/* --brs-i-no-os-perf-ctrl */
+			no_os_perf_ctrl = true;
+			break;
+		}
+	}
+	return FWTS_OK;
+}
+
+static fwts_option options[] = {
+	{ "brs-i-no-os-perf-ctrl", "", 0,
+	  "Declare no OS-directed performance control; AML_040 may be skipped" },
+	{ "brs-i-no-os-idle-states", "", 0,
+	  "Platform has no OS-directed hart idle states (skip AML_050)" },
+	{ "brs-i-no-osbus-rtc", "", 0,
+	  "Platform has no RTC on an OS-managed bus (skip AML_060)" },
+	{ NULL, NULL, 0, NULL }
+};
+
 static fwts_framework_minor_test method_brsi_tests[] = {
 	{ method_brsi_aml010,
 	  "AML_010: PCIe Root Complex _CRS SHOULD NOT return I/O ranges." },
@@ -631,14 +1362,18 @@ static fwts_framework_minor_test method_brsi_tests[] = {
 	  "AML_020: _PRS and _SRS methods SHOULD NOT be implemented." },
 	{ method_brsi_aml030,
 	  "AML_030: per-hart devices MUST be under \\_SB, not \\_PR." },
+	{ method_brsi_aml040,
+	  "AML_040: OS-directed hart performance control MUST use CPPC (_CPC)." },
 	{ NULL, NULL }
 };
 
 static fwts_framework_ops method_brsi_ops = {
-	.description = "RISC-V BRS-I ACPI Methods and Objects test.",
-	.init        = method_brsi_init,
-	.deinit      = method_brsi_deinit,
-	.minor_tests = method_brsi_tests
+	.description     = "RISC-V BRS-I ACPI Methods and Objects test.",
+	.init            = method_brsi_init,
+	.deinit          = method_brsi_deinit,
+	.minor_tests     = method_brsi_tests,
+	.options         = options,
+	.options_handler = options_handler
 };
 
 FWTS_REGISTER("method_brsi", &method_brsi_ops, FWTS_TEST_ANYTIME, FWTS_FLAG_BRSI)
