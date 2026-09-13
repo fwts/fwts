@@ -110,6 +110,14 @@ Used by the RISC-V BRS-I method test (AML_040). If no per-hart
 object has a usable _CPC, AML_040 warns. With this option, that
 case is skipped. A malformed _CPC is still a failure.
 .TP
+.B \-\-brs\-i\-no\-os\-idle\-states
+declare that the platform has no OS-directed hart idle states.
+Used by the RISC-V BRS-I method test (AML_050). fwts still evaluates
+_LPI and probes for legacy _CST and _CSD methods. AML_050 may be
+skipped when no _LPI object exists and none of these methods exist.
+If any exist, the declaration does not apply and missing _LPI is
+still a failure.
+.TP
 .B \-\-clog
 specify a coreboot logfile dump.
 .TP

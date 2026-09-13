@@ -25,6 +25,38 @@
 #define CID_PCI			"PNP0A03"
 #define HID_ECAM		"PNP0A08"
 #define HID_CPU			"ACPI0007"
+#define HID_CONTAINER		"ACPI0010"
+
+/* RISC-V FFH LPI entry method types (bits[63:60]). */
+#define LPI_FFH_TYPE_WFI		0x0
+#define LPI_FFH_TYPE_SBI_HSM		0x1
+
+/* Indices into the _LPI package (ACPI 6.6 section 8.4.3.3). */
+#define LPI_IDX_REVISION		0
+#define LPI_IDX_LEVELID			1
+#define LPI_IDX_COUNT			2
+#define LPI_STATE_FIRST			3
+#define LPI_STATE_MIN_ENT		7
+#define LPI_ST_MIN_RESIDENCY		0
+#define LPI_ST_WAKE_LATENCY		1
+#define LPI_ST_FLAGS			2
+#define LPI_ST_FLAG_ENABLED		0x1
+#define LPI_ST_ARCH_FLAGS		3
+#define LPI_ST_RES_FREQ			4
+#define LPI_ST_PARENT_STATE		5
+#define LPI_ST_ENTRY_METHOD		6
+#define LPI_ST_RES_COUNTER		7
+#define LPI_ST_USAGE_COUNTER		8
+#define LPI_ST_NAME			9
+#define LPI_ARCH_FLAGS_RESERVED_MASK	(~0x1ULL)
+
+#define SBI_HSM_SUSP_NON_RET_BIT		0x80000000
+#define SBI_HSM_SUSP_PLAT_BASE			0x10000000
+#define SBI_HSM_SUSPEND_RET_DEFAULT		0x00000000
+#define SBI_HSM_SUSPEND_RET_PLATFORM		SBI_HSM_SUSP_PLAT_BASE
+#define SBI_HSM_SUSPEND_NON_RET_DEFAULT		SBI_HSM_SUSP_NON_RET_BIT
+#define SBI_HSM_SUSPEND_NON_RET_PLATFORM	(SBI_HSM_SUSP_NON_RET_BIT | \
+						 SBI_HSM_SUSP_PLAT_BASE)
 
 /* Generic Register Descriptor (ACPI 6.4.3.7): 0x82 + length word + 12-byte GAS. */
 #define AML_GENERIC_REG_DESC		0x82
@@ -58,6 +90,7 @@
 
 static fwts_acpi_table_info *mtable;
 static bool acpi_initialized;
+static bool no_os_idle_states;
 static bool no_os_perf_ctrl;
 
 static int method_brsi_init(fwts_framework *fw)
@@ -1024,8 +1057,9 @@ static ACPI_STATUS method_brsi_aml040_walk(
 	return status;
 }
 
-/* OSC_SB_CPCV2_SUPPORT from Linux include/linux/acpi.h */
+/* OSC_SB_CPCV2_SUPPORT / OSC_SB_PCLPI_SUPPORT from Linux include/linux/acpi.h */
 #define OSC_SB_CPCV2_SUPPORT	0x00000040
+#define OSC_SB_PCLPI_SUPPORT	0x00000080
 
 /*
  * \_SB._OSC return status DWORD (ACPI 6.6 §6.2.12).
@@ -1324,6 +1358,493 @@ static int method_brsi_aml040(fwts_framework *fw)
 	return FWTS_OK;
 }
 
+typedef struct {
+	fwts_framework *fw;
+	unsigned int harts;
+	unsigned int containers;
+	unsigned int processors;
+	unsigned int absent;
+	unsigned int legacy;
+	unsigned int failed;
+} method_brsi_aml050_ctx;
+
+static bool method_brsi_aml050_sbi_suspend_state_is_valid(uint32_t state)
+{
+	if (state > SBI_HSM_SUSPEND_RET_DEFAULT &&
+	    state < SBI_HSM_SUSPEND_RET_PLATFORM)
+		return false;
+
+	if (state > SBI_HSM_SUSPEND_NON_RET_DEFAULT &&
+	    state < SBI_HSM_SUSPEND_NON_RET_PLATFORM)
+		return false;
+
+	return true;
+}
+
+static bool method_brsi_aml050_lpi_entry_ok(
+	fwts_framework *fw,
+	const char *path,
+	unsigned int state,
+	const ACPI_OBJECT *obj)
+{
+	fwts_acpi_gas gas;
+	bool is_null = true;
+	uint64_t addr;
+	uint8_t type;
+	uint32_t mid;
+	uint32_t suspend_type;
+
+	if (obj->Type == ACPI_TYPE_INTEGER) {
+		fwts_log_info(fw,
+			"AML_050: %s._LPI state %u Entry Method = Integer 0x%"
+			PRIx64 ".",
+			path, state, (uint64_t)obj->Integer.Value);
+		return true;
+	}
+
+	if (!method_brsi_parse_generic_reg(obj, &gas, &is_null) || is_null) {
+		fwts_log_error(fw,
+			"AML_050: %s._LPI state %u Entry Method is missing, "
+			"malformed or a NULL register.",
+			path, state);
+		return false;
+	}
+
+	fwts_log_info(fw,
+		"AML_050: %s._LPI state %u Entry Method space=0x%" PRIx8
+		" width=%u addr=0x%" PRIx64 ".",
+		path, state, gas.address_space_id,
+		gas.register_bit_width, (uint64_t)gas.address);
+
+	if (gas.address_space_id != ACPI_ADR_SPACE_FFH)
+		return true;
+
+	addr = gas.address;
+	type = (addr >> 60) & 0xf;
+	mid = (addr >> 32) & 0xfffffff;
+	suspend_type = addr & 0xffffffff;
+
+	if (gas.register_bit_width != 64 ||
+	    gas.register_bit_offset != 0 ||
+	    gas.access_width != 4) {
+		fwts_log_error(fw,
+			"AML_050: %s._LPI state %u FFixedHW Entry Method "
+			"must be 64-bit, offset 0, AccessSize QWord.",
+			path, state);
+		return false;
+	}
+	if (mid != 0) {
+		fwts_log_error(fw,
+			"AML_050: %s._LPI state %u FFixedHW bits[59:32] "
+			"must be 0.",
+			path, state);
+		return false;
+	}
+	if (type == LPI_FFH_TYPE_WFI) {
+		if (suspend_type != 0) {
+			fwts_log_error(fw,
+				"AML_050: %s._LPI state %u WFI Entry Method "
+				"bits[31:0] must be 0.",
+				path, state);
+			return false;
+		}
+		return true;
+	}
+	if (type != LPI_FFH_TYPE_SBI_HSM) {
+		fwts_log_error(fw,
+			"AML_050: %s._LPI state %u FFixedHW type 0x%x is "
+			"reserved.",
+			path, state, type);
+		return false;
+	}
+
+	if (!method_brsi_aml050_sbi_suspend_state_is_valid(suspend_type)) {
+		fwts_log_error(fw,
+			"AML_050: SBI suspend type 0x%" PRIx32
+			" is reserved or invalid.", suspend_type);
+		return false;
+	}
+
+	return true;
+}
+
+static bool method_brsi_aml050_lpi_state_ok(
+	fwts_framework *fw,
+	const char *path,
+	unsigned int state,
+	const ACPI_OBJECT *pkg,
+	bool *enabled)
+{
+	char *name;
+	uint64_t arch, minresidency, wakelatency, flag;
+
+	*enabled = false;
+
+	if (pkg->Type != ACPI_TYPE_PACKAGE ||
+	    pkg->Package.Count <= LPI_ST_NAME) {
+		fwts_log_error(fw,
+			"AML_050: %s._LPI state %u is not a usable Package "
+			"(type %u, count=%u, need > %u).",
+			path, state, pkg->Type,
+			pkg->Type == ACPI_TYPE_PACKAGE ? pkg->Package.Count : 0,
+			LPI_ST_NAME);
+		return false;
+	}
+
+	if (pkg->Package.Elements[LPI_ST_ARCH_FLAGS].Type != ACPI_TYPE_INTEGER) {
+		fwts_log_error(fw,
+			"AML_050: %s._LPI state %u Arch. Context Lost Flags "
+			"is not an Integer (type %u).",
+			path, state,
+			pkg->Package.Elements[LPI_ST_ARCH_FLAGS].Type);
+		return false;
+	}
+	if (pkg->Package.Elements[LPI_ST_MIN_RESIDENCY].Type != ACPI_TYPE_INTEGER) {
+		fwts_log_error(fw,
+			"AML_050: %s._LPI state %u MinResidency is not an "
+			"Integer (type %u).",
+			path, state,
+			pkg->Package.Elements[LPI_ST_MIN_RESIDENCY].Type);
+		return false;
+	}
+	if (pkg->Package.Elements[LPI_ST_WAKE_LATENCY].Type != ACPI_TYPE_INTEGER) {
+		fwts_log_error(fw,
+			"AML_050: %s._LPI state %u WakeLatency is not an "
+			"Integer (type %u).",
+			path, state,
+			pkg->Package.Elements[LPI_ST_WAKE_LATENCY].Type);
+		return false;
+	}
+	if (pkg->Package.Elements[LPI_ST_FLAGS].Type != ACPI_TYPE_INTEGER) {
+		fwts_log_error(fw,
+			"AML_050: %s._LPI state %u Flags is not an Integer "
+			"(type %u).",
+			path, state,
+			pkg->Package.Elements[LPI_ST_FLAGS].Type);
+		return false;
+	}
+	if (pkg->Package.Elements[LPI_ST_NAME].Type != ACPI_TYPE_STRING ||
+	    pkg->Package.Elements[LPI_ST_NAME].String.Pointer == NULL) {
+		fwts_log_error(fw,
+			"AML_050: %s._LPI state %u Name is not a valid String "
+			"(type %u).",
+			path, state,
+			pkg->Package.Elements[LPI_ST_NAME].Type);
+		return false;
+	}
+
+	arch = pkg->Package.Elements[LPI_ST_ARCH_FLAGS].Integer.Value;
+	minresidency = pkg->Package.Elements[LPI_ST_MIN_RESIDENCY].Integer.Value;
+	wakelatency = pkg->Package.Elements[LPI_ST_WAKE_LATENCY].Integer.Value;
+	flag = pkg->Package.Elements[LPI_ST_FLAGS].Integer.Value;
+	name = pkg->Package.Elements[LPI_ST_NAME].String.Pointer;
+	*enabled = (flag & LPI_ST_FLAG_ENABLED) != 0;
+
+	fwts_log_info(fw,
+		"AML_050: %s._LPI state %u Name=%s MinResidency=%" PRIu64" WakeLatency=%"
+		PRIu64 " Flags=0x%" PRIx64 " ArchFlags=0x%" PRIx64 ".",
+		path, state, name, minresidency, wakelatency, flag, arch);
+
+	if (arch & LPI_ARCH_FLAGS_RESERVED_MASK) {
+		fwts_log_error(fw,
+			"AML_050: %s._LPI state %u Arch. Context Lost Flags 0x%" PRIx64
+			" has reserved bits set (RISC-V allows only bit 0).",
+			path, state, arch);
+		return false;
+	}
+
+	return method_brsi_aml050_lpi_entry_ok(fw, path, state,
+			&pkg->Package.Elements[LPI_ST_ENTRY_METHOD]);
+}
+
+static ACPI_STATUS method_brsi_aml050_lpi_eval(
+	method_brsi_aml050_ctx *ctx,
+	ACPI_HANDLE handle,
+	const char *path,
+	bool *usable)
+{
+	fwts_framework *fw = ctx->fw;
+	ACPI_BUFFER buf = { ACPI_ALLOCATE_BUFFER, NULL };
+	ACPI_OBJECT *obj;
+	ACPI_STATUS status;
+	uint64_t rev, count,levelid;
+	unsigned int i;
+	bool saw_enabled = false;
+
+	*usable = false;
+
+	status = AcpiEvaluateObject(handle, "_LPI", NULL, &buf);
+	if (status == AE_NOT_FOUND)
+		return status;
+	else if (ACPI_FAILURE(status)) {
+		fwts_log_warning(fw,
+			"AML_050: %s._LPI failed to evaluate (%s).",
+			path, AcpiFormatException(status));
+		return status;
+	}
+
+	obj = buf.Pointer;
+	if (!obj)
+		goto FAILED;
+
+	if (obj->Type != ACPI_TYPE_PACKAGE ||
+	    obj->Package.Count < LPI_STATE_FIRST + 1) {
+		fwts_log_error(fw,
+			"AML_050: %s._LPI is not a usable Package; see the "
+			"generic method _LPI test.",
+			path);
+		goto FAILED;
+	}
+
+	if (obj->Package.Elements[LPI_IDX_REVISION].Type != ACPI_TYPE_INTEGER) {
+		fwts_log_error(fw,
+			"AML_050: %s._LPI Revision is not an Integer (type %u).",
+			path, obj->Package.Elements[LPI_IDX_REVISION].Type);
+		goto FAILED;
+	}
+	if (obj->Package.Elements[LPI_IDX_COUNT].Type != ACPI_TYPE_INTEGER) {
+		fwts_log_error(fw,
+			"AML_050: %s._LPI Count is not an Integer (type %u).",
+			path, obj->Package.Elements[LPI_IDX_COUNT].Type);
+		goto FAILED;
+	}
+
+	if (obj->Package.Elements[LPI_IDX_LEVELID].Type != ACPI_TYPE_INTEGER) {
+		fwts_log_error(fw,
+			"AML_050: %s._LPI LevelID is not an Integer (type %u).",
+			path, obj->Package.Elements[LPI_IDX_LEVELID].Type);
+		goto FAILED;
+	}
+
+	rev = obj->Package.Elements[LPI_IDX_REVISION].Integer.Value;
+	count = obj->Package.Elements[LPI_IDX_COUNT].Integer.Value;
+	levelid = obj->Package.Elements[LPI_IDX_LEVELID].Integer.Value;
+
+	if (rev != 0) {
+		fwts_log_error(fw,
+			"AML_050: %s._LPI revision %" PRIu64
+			" is not 0 (BRS requires revision 0).",
+			path, rev);
+		goto FAILED;
+	}
+
+	if (count != obj->Package.Count - LPI_STATE_FIRST) {
+		fwts_log_error(fw,
+			"AML_050: %s._LPI Count (%" PRIu64
+			") does not match the number of state packages (%u).",
+			path, count,
+			obj->Package.Count - LPI_STATE_FIRST);
+		goto FAILED;
+	}
+
+	fwts_log_info(fw,
+		"AML_050: %s._LPI revision=%" PRIu64 " LevelID=0x%" PRIx64
+		" Count=%" PRIu64 " (package count %u).",
+		path, rev, levelid, count, obj->Package.Count);
+
+	for (i = LPI_STATE_FIRST; i < obj->Package.Count; i++) {
+		bool enabled = false;
+
+		if (!method_brsi_aml050_lpi_state_ok(fw, path,
+				i - LPI_STATE_FIRST + 1,
+				&obj->Package.Elements[i], &enabled))
+			goto FAILED;
+		if (enabled)
+			saw_enabled = true;
+	}
+	free(buf.Pointer);
+	if (!saw_enabled) {
+		fwts_log_info(fw,
+			"AML_050: %s._LPI has no enabled states.",
+			path);
+		return AE_OK;
+	}
+	*usable = true;
+	return AE_OK;
+FAILED:
+	ctx->failed++;
+	free(buf.Pointer);
+	return AE_OK;
+}
+
+static ACPI_STATUS method_brsi_aml050_walk_helper(
+	ACPI_HANDLE handle,
+	UINT32 nesting_level,
+	void *context,
+	void **return_value,
+	bool is_processor)
+{
+	method_brsi_aml050_ctx *ctx = context;
+	fwts_framework *fw = ctx->fw;
+	ACPI_STATUS status;
+	char device_path[128];
+	ACPI_HANDLE parent = NULL;
+	ACPI_HANDLE lpi_handle = NULL;
+	ACPI_HANDLE cst_handle = NULL;
+	ACPI_HANDLE csd_handle = NULL;
+	bool usable = false;
+
+	FWTS_UNUSED(nesting_level);
+	FWTS_UNUSED(return_value);
+
+	if (is_processor)
+		ctx->harts++;
+
+	method_brsi_acpi_fullname(handle, device_path, sizeof(device_path));
+
+	status = method_brsi_aml050_lpi_eval(ctx, handle, device_path, &usable);
+	if (status == AE_NOT_FOUND) {
+		if (is_processor &&
+		    ((ACPI_SUCCESS(AcpiGetHandle(handle, "_CST", &cst_handle)) &&
+		      cst_handle) ||
+		    (ACPI_SUCCESS(AcpiGetHandle(handle, "_CSD", &csd_handle)) &&
+		      csd_handle))) {
+			ctx->legacy++;
+			fwts_log_error(fw,
+				"AML_050: %s has no _LPI but has _CST or _CSD.",
+				device_path);
+		}
+
+		if (ACPI_SUCCESS(AcpiGetParent(handle, &parent)) && parent &&
+		    (fwts_acpi_object_has_id(parent, HID_CONTAINER) == FWTS_TRUE) &&
+		    ACPI_SUCCESS(AcpiGetHandle(parent, "_LPI",
+				 &lpi_handle)) && lpi_handle) {
+			ctx->absent++;
+			fwts_log_error(fw,
+				"AML_050: %s has no _LPI, but its parent "
+				"processor container does.",
+				device_path);
+		}
+		return AE_OK;
+	}
+	if (ACPI_FAILURE(status) || !usable)
+		return status;
+
+	if (is_processor)
+		ctx->processors++;
+	else
+		ctx->containers++;
+	return AE_OK;
+}
+
+static ACPI_STATUS method_brsi_aml050_walk_device(
+	ACPI_HANDLE handle,
+	UINT32 nesting_level,
+	void *context,
+	void **return_value)
+{
+	if (fwts_acpi_object_has_id(handle, HID_CPU) == FWTS_TRUE)
+		return method_brsi_aml050_walk_helper(handle, nesting_level,
+			context, return_value, true);
+
+	if (fwts_acpi_object_has_id(handle, HID_CONTAINER) == FWTS_TRUE)
+		return method_brsi_aml050_walk_helper(handle, nesting_level,
+			context, return_value, false);
+
+	return AE_OK;
+}
+
+static ACPI_STATUS method_brsi_aml050_walk_processor(
+	ACPI_HANDLE handle,
+	UINT32 nesting_level,
+	void *context,
+	void **return_value)
+{
+	return method_brsi_aml050_walk_helper(handle, nesting_level, context, return_value, true);
+}
+
+static int method_brsi_aml050(fwts_framework *fw)
+{
+	method_brsi_aml050_ctx ctx;
+	fwts_bool lpi;
+	uint32_t granted = 0;
+	ACPI_STATUS status;
+
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.fw = fw;
+
+	lpi = method_brsi_negotiate_osc(fw, OSC_SB_PCLPI_SUPPORT, &granted, "AML_050", "LPI");
+
+	status = AcpiWalkNamespace(ACPI_TYPE_DEVICE, ACPI_ROOT_OBJECT,
+		ACPI_UINT32_MAX, method_brsi_aml050_walk_device, NULL, &ctx, NULL);
+	if (ACPI_SUCCESS(status) || status == AE_NOT_FOUND)
+		status = AcpiWalkNamespace(ACPI_TYPE_PROCESSOR, ACPI_ROOT_OBJECT,
+			ACPI_UINT32_MAX, method_brsi_aml050_walk_processor,
+			NULL, &ctx, NULL);
+	if (ACPI_FAILURE(status) && status != AE_NOT_FOUND) {
+		fwts_warning(fw,
+			"AML_050: could not enumerate processor containers, "
+			HID_CPU " or Processor() objects (%s). "
+			"The _LPI check was not completed.",
+			AcpiFormatException(status));
+		return FWTS_OK;
+	}
+
+	if (lpi != FWTS_BOOL_ERROR && ((granted & OSC_SB_PCLPI_SUPPORT) == 0) &&
+	    (ctx.processors > 0 || ctx.containers > 0) && !ctx.failed) {
+		fwts_warning(fw,
+			"AML_050: LPI objects are present but \\_SB._OSC "
+			"did not acknowledge the corresponding capability "
+			"bit (0x%x). Linux may ignore them.",
+			OSC_SB_PCLPI_SUPPORT);
+		fwts_advice(fw,
+			"Set the LPI bit in the capabilities returned by "
+			"\\_SB._OSC if the platform intends the OS to use it.");
+	}
+
+	if (ctx.harts == 0) {
+		fwts_warning(fw,
+			"AML_050: no per-hart " HID_CPU " or Processor() "
+			"objects found. This should not happen on a valid "
+			"RISC-V ACPI system.");
+	}
+
+	if (ctx.failed) {
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_050_LPI",
+			"%u _LPI package(s) are malformed or invalid.",
+			ctx.failed);
+	}
+
+	if (ctx.absent) {
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_050_PARENT",
+			"%u processor or processor container object(s) have no "
+			"_LPI, but their parent processor container does.",
+			ctx.absent);
+	}
+
+	if (ctx.legacy) {
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "AML_050_CSTATE",
+			"%u processor object(s) have no _LPI but have "
+			"_CST or _CSD.",
+			ctx.legacy);
+	}
+
+	if (ctx.failed || ctx.absent || ctx.legacy)
+		return FWTS_OK;
+
+	if (ctx.processors == 0 && ctx.containers == 0) {
+		if (no_os_idle_states) {
+			fwts_skipped(fw,
+				"AML_050: --brs-i-no-os-idle-states specified; "
+				"platform does not describe OS-directed "
+				"hart idle states.");
+		} else {
+			fwts_warning(fw,
+				"AML_050: no _LPI and no legacy C-states found. "
+				"If the platform does not support OS-directed "
+				"idle states, re-run with "
+				"--brs-i-no-os-idle-states.");
+		}
+	} else {
+		fwts_passed(fw,
+			"AML_050: %u processor object(s) and %u processor "
+			"container(s) describe idle states via _LPI.",
+			ctx.processors, ctx.containers);
+	}
+
+	return FWTS_OK;
+}
+
 static int options_handler(
 	fwts_framework *fw,
 	int argc,
@@ -1340,6 +1861,9 @@ static int options_handler(
 		case 0:	/* --brs-i-no-os-perf-ctrl */
 			no_os_perf_ctrl = true;
 			break;
+		case 1:	/* --brs-i-no-os-idle-states */
+			no_os_idle_states = true;
+			break;
 		}
 	}
 	return FWTS_OK;
@@ -1349,9 +1873,7 @@ static fwts_option options[] = {
 	{ "brs-i-no-os-perf-ctrl", "", 0,
 	  "Declare no OS-directed performance control; AML_040 may be skipped" },
 	{ "brs-i-no-os-idle-states", "", 0,
-	  "Platform has no OS-directed hart idle states (skip AML_050)" },
-	{ "brs-i-no-osbus-rtc", "", 0,
-	  "Platform has no RTC on an OS-managed bus (skip AML_060)" },
+	  "Declare no OS-directed hart idle; AML_050 may be skipped" },
 	{ NULL, NULL, 0, NULL }
 };
 
@@ -1364,6 +1886,8 @@ static fwts_framework_minor_test method_brsi_tests[] = {
 	  "AML_030: per-hart devices MUST be under \\_SB, not \\_PR." },
 	{ method_brsi_aml040,
 	  "AML_040: OS-directed hart performance control MUST use CPPC (_CPC)." },
+	{ method_brsi_aml050,
+	  "AML_050: processor idle states MUST be described using _LPI." },
 	{ NULL, NULL }
 };
 
