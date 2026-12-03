@@ -484,6 +484,101 @@ ACPI_STATUS fwts_acpi_object_evaluate(fwts_framework *fw,
 	return AcpiEvaluateObject(NULL, name, arg_list, buf);
 }
 
+
+static fwts_bool fwts_acpi_object_id_is(const ACPI_OBJECT *obj, const char *id)
+{
+	char buf[16];
+
+	if (obj && obj->Type == ACPI_TYPE_STRING && obj->String.Pointer) {
+		if (strcmp(obj->String.Pointer, id) == 0)
+			return FWTS_TRUE;
+		else
+			return FWTS_FALSE;
+	}
+
+	if (obj && obj->Type == ACPI_TYPE_INTEGER) {
+		if (fwts_method_valid_EISA_ID((uint32_t)obj->Integer.Value, buf, sizeof(buf))) {
+			if (strcmp(buf, id) == 0)
+				return FWTS_TRUE;
+			else
+				return FWTS_FALSE;
+		}
+	}
+
+	return FWTS_BOOL_ERROR;
+}
+
+fwts_bool fwts_acpi_object_hid_is(ACPI_HANDLE object, const char *id)
+{
+	ACPI_BUFFER buf = { ACPI_ALLOCATE_BUFFER, NULL };
+	ACPI_STATUS status;
+	ACPI_OBJECT *obj;
+	fwts_bool rc;
+
+	status = AcpiEvaluateObject(object, "_HID", NULL, &buf);
+	if (ACPI_FAILURE(status)) {
+		if (buf.Pointer)
+			free(buf.Pointer);
+		if (status == AE_NOT_FOUND)
+			return FWTS_FALSE;
+		return FWTS_BOOL_ERROR;
+	}
+
+	obj = buf.Pointer;
+
+	rc = fwts_acpi_object_id_is(obj, id);
+
+	if (obj)
+		free(obj);
+	return rc;
+}
+
+fwts_bool fwts_acpi_object_cid_contains(ACPI_HANDLE object, const char *id)
+{
+	ACPI_BUFFER buf = { ACPI_ALLOCATE_BUFFER, NULL };
+	ACPI_STATUS status;
+	ACPI_OBJECT *obj;
+	fwts_bool rc;
+	uint32_t i;
+
+	status = AcpiEvaluateObject(object, "_CID", NULL, &buf);
+	if (ACPI_FAILURE(status)) {
+		if (buf.Pointer)
+			free(buf.Pointer);
+		if (status == AE_NOT_FOUND)
+			return FWTS_FALSE;
+		return FWTS_BOOL_ERROR;
+	}
+
+	obj = buf.Pointer;
+
+	if (obj && obj->Type == ACPI_TYPE_PACKAGE) {
+		rc = FWTS_FALSE;
+		for (i = 0; i < obj->Package.Count; i++) {
+			rc = fwts_acpi_object_id_is(&obj->Package.Elements[i], id);
+			if (rc != FWTS_FALSE)
+				break;
+		}
+	} else {
+		rc = fwts_acpi_object_id_is(obj, id);
+	}
+
+	if (obj)
+		free(obj);
+	return rc;
+}
+
+fwts_bool fwts_acpi_object_has_id(ACPI_HANDLE object, const char *id)
+{
+	fwts_bool rc;
+
+	rc = fwts_acpi_object_hid_is(object, id);
+	if (rc == FWTS_FALSE)
+		rc = fwts_acpi_object_cid_contains(object, id);
+
+	return rc;
+}
+
 int fwts_method_check_type__(
 	fwts_framework *fw,
 	const char *name,

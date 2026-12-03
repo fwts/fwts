@@ -35,6 +35,9 @@ void fwts_acpi_object_evaluate_report_error(fwts_framework *fw,
 	const char *name, const ACPI_STATUS status);
 ACPI_STATUS fwts_acpi_object_evaluate(fwts_framework *fw, char *name,
 	ACPI_OBJECT_LIST *arg_list, ACPI_BUFFER *buf);
+fwts_bool fwts_acpi_object_hid_is(ACPI_HANDLE object, const char *id);
+fwts_bool fwts_acpi_object_cid_contains(ACPI_HANDLE object, const char *id);
+fwts_bool fwts_acpi_object_has_id(ACPI_HANDLE object, const char *id);
 
 /* Test types */
 #define METHOD_MANDATORY	1
