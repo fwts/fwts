@@ -44,6 +44,18 @@
 #define FWTS_PCI_CONFIG_HEADER_TYPE			(0x0e)
 #define FWTS_PCI_CONFIG_BIST				(0x0f)
 
+/* PCI Command register bits */
+#define FWTS_PCI_COMMAND_INTX_DISABLE			(1 << 10)
+
+/* PCI Status register bits */
+#define FWTS_PCI_STATUS_INTX_STATUS			(1 << 3)
+#define FWTS_PCI_STATUS_MASTER_DATA_PARITY_ERROR	(1 << 8)
+#define FWTS_PCI_STATUS_SIGNALED_TARGET_ABORT		(1 << 11)
+#define FWTS_PCI_STATUS_RECEIVED_TARGET_ABORT		(1 << 12)
+#define FWTS_PCI_STATUS_RECEIVED_MASTER_ABORT		(1 << 13)
+#define FWTS_PCI_STATUS_SIGNALED_SYSTEM_ERROR		(1 << 14)
+#define FWTS_PCI_STATUS_DETECTED_PARITY_ERROR		(1 << 15)
+
 /* Offsets in PCI Type 0 Non-Bridge config space header */
 #define FWTS_PCI_CONFIG_TYPE0_BAR0			(0x10)
 #define FWTS_PCI_CONFIG_TYPE0_BAR1			(0x14)

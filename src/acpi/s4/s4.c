@@ -177,7 +177,7 @@ static int s4_hibernate(fwts_framework *fw,
 	fwts_hwinfo hwinfo1, hwinfo2;
 	int status;
 	int duration;
-	int differences;
+	int differences, status_differences;
 	int rc = FWTS_OK;
 	char *command = NULL;
 	char *quirks = NULL;
@@ -273,7 +273,7 @@ static int s4_hibernate(fwts_framework *fw,
 		}
 		fwts_progress_message(fw, percent, "(Checking devices)");
 		fwts_hwinfo_get(fw, &hwinfo2);
-		fwts_hwinfo_compare(fw, &hwinfo1, &hwinfo2, &differences);
+		fwts_hwinfo_compare(fw, &hwinfo1, &hwinfo2, &differences, &status_differences);
 		fwts_hwinfo_free(&hwinfo1);
 		fwts_hwinfo_free(&hwinfo2);
 
@@ -281,6 +281,12 @@ static int s4_hibernate(fwts_framework *fw,
 			fwts_failed(fw, LOG_LEVEL_HIGH, "DevConfigDiffAfterS4",
 				"Found %d differences in device configuration during S4 cycle.", differences);
 			(*hw_errors)++;
+		}
+		if (status_differences > 0) {
+			fwts_warning(fw, "Found %d PCI device(s) with only dynamic Status "
+				"register bits (INTx Status or RW1C error status) changed "
+				"during S4 cycle, device configuration was restored.",
+				status_differences);
 		}
 	}
 
