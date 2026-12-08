@@ -552,6 +552,118 @@ static int fwts_hwinfo_pci_config_cmp(void *data1, void *data2)
 }
 
 /*
+ *  PCI Status register bits that are not configuration: sticky RW1C
+ *  error-logging bits that are only cleared when software writes 1 to them.
+ *  Their values may legitimately differ across a suspend/resume cycle.
+ *  INTx Status is handled separately, it reflects the live state of the
+ *  legacy interrupt line and is only ignored when INTx is disabled.
+ */
+#define FWTS_PCI_STATUS_RW1C_ERROR_MASK			\
+	(FWTS_PCI_STATUS_MASTER_DATA_PARITY_ERROR |	\
+	 FWTS_PCI_STATUS_SIGNALED_TARGET_ABORT |	\
+	 FWTS_PCI_STATUS_RECEIVED_TARGET_ABORT |	\
+	 FWTS_PCI_STATUS_RECEIVED_MASTER_ABORT |	\
+	 FWTS_PCI_STATUS_SIGNALED_SYSTEM_ERROR |	\
+	 FWTS_PCI_STATUS_DETECTED_PARITY_ERROR)
+
+static const struct {
+	uint16_t bit;
+	const char *name;
+} fwts_pci_status_dynamic_bits[] = {
+	{ FWTS_PCI_STATUS_INTX_STATUS,			"INTx Status" },
+	{ FWTS_PCI_STATUS_MASTER_DATA_PARITY_ERROR,	"Master Data Parity Error" },
+	{ FWTS_PCI_STATUS_SIGNALED_TARGET_ABORT,	"Signaled Target Abort" },
+	{ FWTS_PCI_STATUS_RECEIVED_TARGET_ABORT,	"Received Target Abort" },
+	{ FWTS_PCI_STATUS_RECEIVED_MASTER_ABORT,	"Received Master Abort" },
+	{ FWTS_PCI_STATUS_SIGNALED_SYSTEM_ERROR,	"Signaled System Error" },
+	{ FWTS_PCI_STATUS_DETECTED_PARITY_ERROR,	"Detected Parity Error" },
+};
+
+static uint16_t fwts_hwinfo_pci_status(const fwts_pci_config *pci_config)
+{
+	if (pci_config->config_len < FWTS_PCI_CONFIG_STATUS + 2)
+		return 0;
+
+	return (uint16_t)(pci_config->config[FWTS_PCI_CONFIG_STATUS] |
+		(pci_config->config[FWTS_PCI_CONFIG_STATUS + 1] << 8));
+}
+
+static bool fwts_hwinfo_pci_intx_disabled(const fwts_pci_config *pci_config)
+{
+	if (pci_config->config_len < FWTS_PCI_CONFIG_COMMAND + 2)
+		return false;
+
+	return (pci_config->config[FWTS_PCI_CONFIG_COMMAND + 1] &
+		(FWTS_PCI_COMMAND_INTX_DISABLE >> 8)) != 0;
+}
+
+/*
+ *  fwts_hwinfo_pci_config_masked_cmp()
+ *	compare PCI configs, ignoring the dynamic PCI Status register bits.
+ *	INTx Status is only ignored when INTx is disabled in both configs.
+ */
+static int fwts_hwinfo_pci_config_masked_cmp(void *data1, void *data2)
+{
+	fwts_pci_config pci_config1 = *(fwts_pci_config *)data1;
+	fwts_pci_config pci_config2 = *(fwts_pci_config *)data2;
+	uint16_t ignore = FWTS_PCI_STATUS_RW1C_ERROR_MASK;
+	uint16_t mask;
+
+	if (fwts_hwinfo_pci_intx_disabled(&pci_config1) &&
+	    fwts_hwinfo_pci_intx_disabled(&pci_config2))
+		ignore |= FWTS_PCI_STATUS_INTX_STATUS;
+	mask = (uint16_t)~ignore;
+
+	if (pci_config1.config_len >= FWTS_PCI_CONFIG_STATUS + 2) {
+		pci_config1.config[FWTS_PCI_CONFIG_STATUS] &= mask & 0xff;
+		pci_config1.config[FWTS_PCI_CONFIG_STATUS + 1] &= mask >> 8;
+	}
+	if (pci_config2.config_len >= FWTS_PCI_CONFIG_STATUS + 2) {
+		pci_config2.config[FWTS_PCI_CONFIG_STATUS] &= mask & 0xff;
+		pci_config2.config[FWTS_PCI_CONFIG_STATUS + 1] &= mask >> 8;
+	}
+
+	return fwts_hwinfo_pci_config_cmp(&pci_config1, &pci_config2);
+}
+
+/*
+ *  fwts_hwinfo_pci_status_diff_dump()
+ *	report which dynamic PCI Status register bits changed per device
+ */
+static void fwts_hwinfo_pci_status_diff_dump(
+	fwts_framework *fw,
+	fwts_list *l1,
+	fwts_list *l2)
+{
+	fwts_list_link *item1, *item2;
+
+	for (item1 = fwts_list_head(l1), item2 = fwts_list_head(l2);
+	     item1 && item2;
+	     item1 = fwts_list_next(item1), item2 = fwts_list_next(item2)) {
+		fwts_pci_config *pci_config1 = fwts_list_data(fwts_pci_config *, item1);
+		fwts_pci_config *pci_config2 = fwts_list_data(fwts_pci_config *, item2);
+		const uint16_t status1 = fwts_hwinfo_pci_status(pci_config1);
+		const uint16_t status2 = fwts_hwinfo_pci_status(pci_config2);
+		const uint16_t changed = status1 ^ status2;
+		size_t i;
+
+		if (!changed)
+			continue;
+
+		fwts_log_info(fw, "  PCI: %s, Status register 0x%4.4" PRIx16
+			" -> 0x%4.4" PRIx16 ":", pci_config1->name, status1, status2);
+		for (i = 0; i < FWTS_ARRAY_SIZE(fwts_pci_status_dynamic_bits); i++) {
+			const uint16_t bit = fwts_pci_status_dynamic_bits[i].bit;
+
+			if (changed & bit)
+				fwts_log_info(fw, "    %s: %d -> %d",
+					fwts_pci_status_dynamic_bits[i].name,
+					!!(status1 & bit), !!(status2 & bit));
+		}
+	}
+}
+
+/*
  *  fwts_hwinfo_pci_dump()
  *	simple PCI config dump
  */
@@ -965,6 +1077,37 @@ static void fwts_hwinfo_lists_compare(
 }
 
 /*
+ *  fwts_hwinfo_pci_lists_compare()
+ *	check for differences in PCI config lists. Differences that are limited
+ *	to the dynamic PCI Status register bits are counted separately in
+ *	status_differences, all other differences are counted in differences.
+ */
+static void fwts_hwinfo_pci_lists_compare(
+	fwts_framework *fw,
+	fwts_list *l1,
+	fwts_list *l2,
+	const char *message,
+	int *differences,
+	int *status_differences)
+{
+	if (fwts_hwinfo_lists_differ(fwts_hwinfo_pci_config_cmp, l1, l2) != FWTS_HWINFO_LISTS_DIFFER)
+		return;
+
+	fwts_hwinfo_lists_dump(fw, fwts_hwinfo_pci_dump, l1, l2, message);
+
+	if (fwts_hwinfo_lists_differ(fwts_hwinfo_pci_config_masked_cmp, l1, l2) == FWTS_HWINFO_LISTS_DIFFER) {
+		(*differences)++;
+	} else {
+		(*status_differences)++;
+		fwts_log_info(fw, "%s configurations only differ in dynamic PCI Status "
+			"register bits (INTx Status or RW1C error status), the device "
+			"configuration was restored:", message);
+		fwts_hwinfo_pci_status_diff_dump(fw, l1, l2);
+		fwts_log_nl(fw);
+	}
+}
+
+/*
  *  fwts_hwinfo_get()
  *	gather H/W information
  */
@@ -992,17 +1135,25 @@ int fwts_hwinfo_get(fwts_framework *fw, fwts_hwinfo *hwinfo)
 
 /*
  *  fwts_hwinfo_compare()
- *	compare data in each hwinfo list, produce a diff comparison output
+ *	compare data in each hwinfo list, produce a diff comparison output.
+ *	differences counts real configuration differences, status_differences
+ *	counts PCI devices whose config only differs in dynamic Status bits
  */
-void fwts_hwinfo_compare(fwts_framework *fw, fwts_hwinfo *hwinfo1, fwts_hwinfo *hwinfo2, int *differences)
+void fwts_hwinfo_compare(
+	fwts_framework *fw,
+	fwts_hwinfo *hwinfo1,
+	fwts_hwinfo *hwinfo2,
+	int *differences,
+	int *status_differences)
 {
 	*differences = 0;
+	*status_differences = 0;
 
 	/* PCI devices */
-	fwts_hwinfo_lists_compare(fw, fwts_hwinfo_pci_config_cmp, fwts_hwinfo_pci_dump,
-		&hwinfo1->network, &hwinfo2->network, "Network Controller", differences);
-	fwts_hwinfo_lists_compare(fw, fwts_hwinfo_pci_config_cmp, fwts_hwinfo_pci_dump,
-		&hwinfo1->videocard, &hwinfo2->videocard, "Video", differences);
+	fwts_hwinfo_pci_lists_compare(fw, &hwinfo1->network, &hwinfo2->network,
+		"Network Controller", differences, status_differences);
+	fwts_hwinfo_pci_lists_compare(fw, &hwinfo1->videocard, &hwinfo2->videocard,
+		"Video", differences, status_differences);
 	/* Network devices */
 	fwts_hwinfo_lists_compare(fw, fwts_hwinfo_net_cmp, fwts_hwinfo_net_dump,
 		&hwinfo1->netdevs, &hwinfo2->netdevs, "Network", differences);

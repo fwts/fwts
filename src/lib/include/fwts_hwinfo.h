@@ -33,7 +33,8 @@ typedef struct {
 } fwts_hwinfo;
 
 int fwts_hwinfo_get(fwts_framework *fw, fwts_hwinfo *hwinfo);
-void fwts_hwinfo_compare(fwts_framework *fw, fwts_hwinfo *hwinfo1, fwts_hwinfo *hwinfo2, int *differences);
+void fwts_hwinfo_compare(fwts_framework *fw, fwts_hwinfo *hwinfo1, fwts_hwinfo *hwinfo2,
+	int *differences, int *status_differences);
 int fwts_hwinfo_free(fwts_hwinfo *hwinfo);
 
 #endif
