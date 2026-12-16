@@ -2,7 +2,7 @@
 .\" First parameter, NAME, should be all caps
 .\" Second parameter, SECTION, should be 1-8, maybe w/ subsection
 .\" other parameters are allowed: see man(7), man(1)
-.TH FWTS 1 "14 December, 2026"
+.TH FWTS 1 "16 December, 2026"
 .\" Please adjust this date whenever revising the manpage.
 .\"
 .\" Some roff macros, for reference:
@@ -104,6 +104,13 @@ is gone, so fwts cannot observe it. Supply this option when GOP was
 available; a missing SPCR is then not a failure. Without this option and
 without an SPCR table, the test reports that the GOP status is unknown.
 .TP
+.B \-\-brs\-i\-no\-ipmi
+declare that the platform has no IPMIv1.0 host interface.
+Used by the RISC-V BRS-I SMBIOS test (dmicheck). Type 38 (IPMI
+Device Information) is required only when that interface is present.
+With this option, a missing Type 38 is skipped. A Type 38 structure
+that is present is still reported.
+.TP
 .B \-\-brs\-i\-no\-os\-perf\-ctrl
 declare that the platform has no OS-directed hart performance control.
 Used by the RISC-V BRS-I method test (AML_040). If no per-hart
@@ -124,6 +131,20 @@ Used by the RISC-V BRS-I method test (AML_060). fwts still looks for
 a Time and Alarm Device (HID ACPI000E). AML_060 may be skipped when
 no such device is found. If one is found, the declaration does not
 apply and a malformed or failing _GCP, _GRT, or _SRT is still a failure.
+.TP
+.B \-\-brs\-i\-no\-redfish
+declare that the platform has no Redfish host interface.
+Used by the RISC-V BRS-I SMBIOS test (dmicheck). Type 42 (Redfish
+Host Interface) is required only when that interface is present.
+With this option, a missing Type 42 is skipped. A Type 42 structure
+that is present is still reported.
+.TP
+.B \-\-brs\-i\-no\-tpm
+declare that the platform has no TPM.
+Used by the RISC-V BRS-I SMBIOS test (dmicheck). Type 43 (TPM
+Device) is required only when a TPM is present. With this option,
+a missing Type 43 is skipped. A Type 43 structure that is present
+is still reported.
 .TP
 .B \-\-clog
 specify a coreboot logfile dump.
