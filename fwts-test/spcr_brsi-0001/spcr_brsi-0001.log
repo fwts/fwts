@@ -1,0 +1,27 @@
+spcr_brsi       spcr_brsi: RISC-V BRS-I SPCR Serial Port Console
+spcr_brsi       Redirection Table test.
+spcr_brsi       ----------------------------------------------------------
+spcr_brsi       Test 1 of 2: Check SPCR table presence when GOP is
+spcr_brsi       unavailable.
+spcr_brsi       PASSED: Test 1, The Serial Port Console Redirection Table
+spcr_brsi       (SPCR) is present on this RISC-V BRS system.
+spcr_brsi       
+spcr_brsi       Test 2 of 2: Check SPCR ACPI_060 revision, interface type
+spcr_brsi       and RSCV0003.
+spcr_brsi       SPCR revision: 4
+spcr_brsi       SPCR Interface Type: 0x12
+spcr_brsi       SPCR Interface Type is 0x12 (16550-compatible with
+spcr_brsi       parameters defined in Generic Address Structure).
+spcr_brsi       WARNING: Test 2, SPCR Interface Type is 0x12 but
+spcr_brsi       NamespaceString is '.'. SPCR revision 4 defines '.' as no
+spcr_brsi       namespace device. Firmware such as QEMU may still provide
+spcr_brsi       an RSCV0003 device, so this test continues by matching
+spcr_brsi       _CRS to the SPCR base address.
+spcr_brsi       PASSED: Test 2, Found a matching AML device object with
+spcr_brsi       _HID or _CID RSCV0003 whose _CRS covers the SPCR base
+spcr_brsi       address.
+spcr_brsi       
+spcr_brsi       ==========================================================
+spcr_brsi       2 passed, 0 failed, 1 warning, 0 aborted, 0 skipped, 0
+spcr_brsi       info only.
+spcr_brsi       ==========================================================

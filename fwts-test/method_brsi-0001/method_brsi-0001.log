@@ -1,0 +1,81 @@
+method_brsi     method_brsi: RISC-V BRS-I ACPI Methods and Objects test.
+method_brsi     ----------------------------------------------------------
+method_brsi     Test 1 of 10: AML_010: PCIe Root Complex _CRS SHOULD NOT
+method_brsi     return I/O ranges.
+method_brsi     Checking _CRS of PCIe Root Complex \_SB_.PCI0 (HID PNP0A08
+method_brsi     / CID PNP0A03).
+method_brsi     PASSED: Test 1, AML_010: _CRS of 1 PCIe Root Complex
+method_brsi     device(s) does not return I/O range descriptors.
+method_brsi     
+method_brsi     Test 2 of 10: AML_020: _PRS and _SRS methods SHOULD NOT be
+method_brsi     implemented.
+method_brsi     PASSED: Test 2, AML_020: no _PRS or _SRS methods are
+method_brsi     implemented.
+method_brsi     
+method_brsi     Test 3 of 10: AML_030: per-hart devices MUST be under \_SB
+method_brsi     , not \_PR.
+method_brsi     AML_030: found ACPI0007 at \_SB_.C000.
+method_brsi     AML_030: found ACPI0007 at \_SB_.C001.
+method_brsi     PASSED: Test 3, AML_030: 2 ACPI0007 per-hart object(s)
+method_brsi     under \_SB match 2 applicable MADT RINTC entries
+method_brsi     one-to-one.
+method_brsi     
+method_brsi     Test 4 of 10: AML_040: OS-directed hart performance
+method_brsi     control MUST use CPPC (_CPC).
+method_brsi     AML_040: \_SB._OSC is not present; CPPC v2 was not
+method_brsi     acknowledged.
+method_brsi     AML_040: found per-hart device \_SB_.C000.
+method_brsi     AML_040: found per-hart device \_SB_.C001.
+method_brsi     SKIPPED: Test 4, AML_040: --brs-i-no-os-perf-ctrl
+method_brsi     specified; platform does not support OS-directed
+method_brsi     performance control.
+method_brsi     
+method_brsi     Test 5 of 10: AML_050: processor idle states MUST be
+method_brsi     described using _LPI.
+method_brsi     AML_050: \_SB._OSC is not present; LPI was not
+method_brsi     acknowledged.
+method_brsi     SKIPPED: Test 5, AML_050: --brs-i-no-os-idle-states
+method_brsi     specified; platform does not describe OS-directed hart
+method_brsi     idle states.
+method_brsi     
+method_brsi     Test 6 of 10: AML_060: TAD with _GCP bit 2, _GRT and _SRT
+method_brsi     if RTC is on an OS-managed bus.
+method_brsi     SKIPPED: Test 6, AML_060: --brs-i-no-osbus-rtc specified;
+method_brsi     no RTC on an OS-managed bus, Time and Alarm Device is not
+method_brsi     required.
+method_brsi     
+method_brsi     Test 7 of 10: AML_070: TAD MUST work in fwts ACPICA
+method_brsi     without kernel bus drivers.
+method_brsi     SKIPPED: Test 7, AML_070: no Time and Alarm Device (HID
+method_brsi     ACPI000E) found; requirement applies only when a TAD is
+method_brsi     implemented.
+method_brsi     
+method_brsi     Test 8 of 10: AML_080: PLIC and APLIC devices MUST
+method_brsi     implement _GSB.
+method_brsi     AML_080: found APLIC \_SB_.IC00 (HID RSCV0002).
+method_brsi     AML_080: \_SB_.IC00._GSB returned GSI base 0x0.
+method_brsi     PASSED: Test 8, AML_080: 1 PLIC/APLIC device(s) implement
+method_brsi     _GSB returning an Integer GSI base.
+method_brsi     
+method_brsi     Test 9 of 10: AML_090: RSCV0003 UART devices MUST
+method_brsi     implement UART device properties.
+method_brsi     AML_090: found UART \_SB_.COM0 (HID RSCV0003).
+method_brsi     AML_090: \_SB_.COM0._DSD "clock-frequency" = 3686400.
+method_brsi     PASSED: Test 9, AML_090: 1 UART device(s) (HID RSCV0003)
+method_brsi     implement UART device properties in _DSD.
+method_brsi     
+method_brsi     Test 10 of 10: AML_100: PLIC/APLIC namespace devices MUST
+method_brsi     exist for MADT entries.
+method_brsi     AML_100: MADT APLIC id=0 gsi_base=0x0.
+method_brsi     AML_100: found APLIC \_SB_.IC00 (HID RSCV0002).
+method_brsi     AML_100: \_SB_.IC00._GSB = 0x0.
+method_brsi     AML_100: \_SB_.IC00 matches MADT APLIC gsi_base=0x0.
+method_brsi     PASSED: Test 10, AML_100: all 1 MADT PLIC/APLIC entries
+method_brsi     have a matching namespace device via _GSB. PLIC/APLIC
+method_brsi     namespace devices MUST be present whenever corresponding
+method_brsi     MADT entries are present.
+method_brsi     
+method_brsi     ==========================================================
+method_brsi     6 passed, 0 failed, 0 warning, 0 aborted, 4 skipped, 0
+method_brsi     info only.
+method_brsi     ==========================================================

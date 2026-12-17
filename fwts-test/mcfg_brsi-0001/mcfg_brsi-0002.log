@@ -1,0 +1,21 @@
+mcfg_brsi       mcfg_brsi: RISC-V BRS-I MCFG PCI Memory-mapped
+mcfg_brsi       Configuration Space test.
+mcfg_brsi       ----------------------------------------------------------
+mcfg_brsi       Since `fwts` loads ACPI tables via `--dumpfile` or
+mcfg_brsi       `--table-path`, it is highly likely that it is running on
+mcfg_brsi       a machine other than the one being tested; consequently,
+mcfg_brsi       the loading of memory map tables is skipped.
+mcfg_brsi       Test 1 of 2: Check MCFG ACPI_040 table structure, ECAM
+mcfg_brsi       base alignment and host-bridge pairing.
+mcfg_brsi       FAILED [MEDIUM] ACPI_040_NO_ENTRY: Test 1, No MCFG ACPI
+mcfg_brsi       table entries
+mcfg_brsi       
+mcfg_brsi       Test 2 of 2: Validate MCFG PCI config space is readable
+mcfg_brsi       and matches sysfs.
+mcfg_brsi       SKIPPED: Test 2, MCFG has no complete entry; ECAM
+mcfg_brsi       config-space probe skipped.
+mcfg_brsi       
+mcfg_brsi       ==========================================================
+mcfg_brsi       0 passed, 1 failed, 0 warning, 0 aborted, 1 skipped, 0
+mcfg_brsi       info only.
+mcfg_brsi       ==========================================================

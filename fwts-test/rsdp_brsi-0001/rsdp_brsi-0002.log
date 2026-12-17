@@ -1,0 +1,16 @@
+rsdp_brsi       rsdp_brsi: RISC-V BRS-I RSDP Root System Description
+rsdp_brsi       Pointer tests.
+rsdp_brsi       ----------------------------------------------------------
+rsdp_brsi       Cannot find FACP.
+rsdp_brsi       Test 1 of 1: RSDP Root System Description Pointer test.
+rsdp_brsi       RSDP revision is 2.
+rsdp_brsi       RSDP RSDT is 3220181990.
+rsdp_brsi       RSDP XSDT is 3220182074.
+rsdp_brsi       FAILED [CRITICAL] ACPI_010_64BIT: Test 1, RSDP: ACPI is
+rsdp_brsi       not implemented in a clean 64-bit (implemented XSDT, but
+rsdp_brsi       not RSDT).
+rsdp_brsi       
+rsdp_brsi       ==========================================================
+rsdp_brsi       0 passed, 1 failed, 0 warning, 0 aborted, 0 skipped, 0
+rsdp_brsi       info only.
+rsdp_brsi       ==========================================================
