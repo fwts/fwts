@@ -48,7 +48,7 @@ static int fadt_brsi_init(fwts_framework *fw)
 		fwts_log_error(fw, "Cannot read ACPI table FACS.");
 		return FWTS_ERROR;
 	}
-	if (table)
+	if (table && table->provenance != FWTS_ACPI_TABLE_FROM_FIXUP)
 		facs = (const fwts_acpi_table_facs*)table->data;
 
 	return FWTS_OK;
