@@ -54,7 +54,7 @@ static int rsdp_brsi_test1(fwts_framework *fw)
 	fwts_acpi_table_rsdp *rsdp = (fwts_acpi_table_rsdp *)table->data;
 
 	if (rsdp->revision != BRSI_RSDP_REVISION) {
-		fwts_failed(fw, LOG_LEVEL_CRITICAL, "RSDPRevisionTooOld",
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "ACPI_010_REVISION",
 			"RSDP: revision is %" PRIu8 ", expected "
 			"value to be 2.", rsdp->revision);
 		return FWTS_OK;
@@ -74,7 +74,7 @@ static int rsdp_brsi_test1(fwts_framework *fw)
 			"RSDP: ACPI implements a clean 64-bit "
 			"(implemented XSDT, but not RSDT).");
 	else
-		fwts_failed(fw, LOG_LEVEL_CRITICAL, "ACPI_010",
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "ACPI_010_64BIT",
 			"RSDP: ACPI is not implemented in a clean "
 			"64-bit (implemented XSDT, but not RSDT).");
 
