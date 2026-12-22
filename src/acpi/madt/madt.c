@@ -528,6 +528,10 @@ static int madt_arch_revision(fwts_framework *fw)
 	} else if (fw->target_arch == FWTS_ARCH_RISCV64) {
 		minrev = 6;
 		arch = "riscv64";
+	} else if (fw->target_arch == FWTS_ARCH_LOONGARCH64) {
+		/* ACPI 6.5, section 5.2.12.20 introduced the CORE PIC. */
+		minrev = 6;
+		arch = "loongarch64";
 	} else {
 		minrev = 1;
 		arch = "intel";
