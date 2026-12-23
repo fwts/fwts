@@ -1,0 +1,105 @@
+method_brsi     method_brsi: RISC-V BRS-I ACPI Methods and Objects test.
+method_brsi     ----------------------------------------------------------
+method_brsi     Test 1 of 10: AML_010: PCIe Root Complex _CRS SHOULD NOT
+method_brsi     return I/O ranges.
+method_brsi     Checking _CRS of PCIe Root Complex \_SB_.PCI0 (HID PNP0A08
+method_brsi     / CID PNP0A03).
+method_brsi     PCIe Root Complex \_SB_.PCI0 _CRS has I/O range descriptor
+method_brsi     DWordIO (min=0x0, length=0x10000).
+method_brsi     WARNING: Test 1, AML_010: 1 of 1 PCIe Root Complex _CRS
+method_brsi     return I/O range descriptors. BRS-I says _CRS SHOULD NOT
+method_brsi     return I/O ranges (WordIO, DWordIO, QWordIO, IO, FixedIO
+method_brsi     or ExtendedIO).
+method_brsi     
+method_brsi     ADVICE: Legacy PCI I/O BARs are uncommon on modern PCIe
+method_brsi     devices and describing I/O space can complicate Root
+method_brsi     Complex configuration. Remove I/O descriptors from the
+method_brsi     Root Complex _CRS unless a specific device requires them.
+method_brsi     
+method_brsi     
+method_brsi     Test 2 of 10: AML_020: _PRS and _SRS methods SHOULD NOT be
+method_brsi     implemented.
+method_brsi     AML_020: found _PRS method \_SB_.L000._PRS.
+method_brsi     AML_020: found _SRS method \_SB_.L000._SRS.
+method_brsi     AML_020: found _PRS method \_SB_.L001._PRS.
+method_brsi     AML_020: found _SRS method \_SB_.L001._SRS.
+method_brsi     AML_020: found _PRS method \_SB_.L002._PRS.
+method_brsi     AML_020: found _SRS method \_SB_.L002._SRS.
+method_brsi     AML_020: found _PRS method \_SB_.L003._PRS.
+method_brsi     AML_020: found _SRS method \_SB_.L003._SRS.
+method_brsi     WARNING: Test 2, AML_020: _PRS and/or _SRS methods are
+method_brsi     implemented. BRS-I says these methods SHOULD NOT be
+method_brsi     implemented.
+method_brsi     
+method_brsi     ADVICE: ACPI resource descriptors are typically used for
+method_brsi     devices with fixed resource ranges. Flexible resource
+method_brsi     assignment via _PRS/_SRS is not supported by most modern
+method_brsi     ACPI operating systems. Remove these methods unless a
+method_brsi     device truly requires runtime rebalancing. Note that PCI
+method_brsi     Interrupt Link devices (PNP0C0F) require _PRS/_SRS by
+method_brsi     definition; the usual fix is to use static GSIs in the
+method_brsi     _PRT.
+method_brsi     
+method_brsi     
+method_brsi     Test 3 of 10: AML_030: per-hart devices MUST be under \_SB
+method_brsi     , not \_PR.
+method_brsi     FAILED [CRITICAL] AML_030_NO_MADT: Test 3, Required ACPI
+method_brsi     MADT (APIC) table not found
+method_brsi     
+method_brsi     Test 4 of 10: AML_040: OS-directed hart performance
+method_brsi     control MUST use CPPC (_CPC).
+method_brsi     AML_040: \_SB._OSC is not present; CPPC v2 was not
+method_brsi     acknowledged.
+method_brsi     AML_040: found per-hart device \_SB_.C000.
+method_brsi     AML_040: found per-hart device \_SB_.C001.
+method_brsi     WARNING: Test 4, AML_040: no usable _CPC found. If the
+method_brsi     platform does not support OS-directed performance control,
+method_brsi     re-run with --brs-i-no-os-perf-ctrl.
+method_brsi     
+method_brsi     Test 5 of 10: AML_050: processor idle states MUST be
+method_brsi     described using _LPI.
+method_brsi     AML_050: \_SB._OSC is not present; LPI was not
+method_brsi     acknowledged.
+method_brsi     WARNING: Test 5, AML_050: no _LPI and no legacy C-states
+method_brsi     found. If the platform does not support OS-directed idle
+method_brsi     states, re-run with --brs-i-no-os-idle-states.
+method_brsi     
+method_brsi     Test 6 of 10: AML_060: TAD with _GCP bit 2, _GRT and _SRT
+method_brsi     if RTC is on an OS-managed bus.
+method_brsi     FAILED [CRITICAL] AML_060_NO_TAD: Test 6, No Time and
+method_brsi     Alarm Device (HID ACPI000E) found. Systems with an RTC on
+method_brsi     an OS-managed bus MUST implement a TAD with functioning
+method_brsi     _GCP (bit 2), _GRT and _SRT. Re-run with
+method_brsi     --brs-i-no-osbus-rtc if this system has no such RTC.
+method_brsi     
+method_brsi     Test 7 of 10: AML_070: TAD MUST work in fwts ACPICA
+method_brsi     without kernel bus drivers.
+method_brsi     SKIPPED: Test 7, AML_070: no Time and Alarm Device (HID
+method_brsi     ACPI000E) found; requirement applies only when a TAD is
+method_brsi     implemented.
+method_brsi     
+method_brsi     Test 8 of 10: AML_080: PLIC and APLIC devices MUST
+method_brsi     implement _GSB.
+method_brsi     AML_080: found APLIC \_SB_.IC00 (HID RSCV0002).
+method_brsi     AML_080: \_SB_.IC00._GSB is mandatory but missing.
+method_brsi     FAILED [CRITICAL] AML_080: Test 8, 1 of 1 PLIC/APLIC
+method_brsi     device(s) failed _GSB.
+method_brsi     
+method_brsi     Test 9 of 10: AML_090: RSCV0003 UART devices MUST
+method_brsi     implement UART device properties.
+method_brsi     AML_090: found UART \_SB_.COM0 (HID RSCV0003).
+method_brsi     AML_090: \_SB_.COM0._DSD property "clock-frequency" is not
+method_brsi     an Integer.
+method_brsi     FAILED [CRITICAL] AML_090_DSD: Test 9, 1 of 1 UART
+method_brsi     device(s) (HID RSCV0003) have a malformed _DSD Device
+method_brsi     Properties package (missing, wrong type, duplicate UUID,
+method_brsi     or invalid reg-io-width).
+method_brsi     
+method_brsi     Test 10 of 10: AML_100: PLIC/APLIC namespace devices MUST
+method_brsi     exist for MADT entries.
+method_brsi     SKIPPED: Test 10, AML_100: MADT is absent; skipping.
+method_brsi     
+method_brsi     ==========================================================
+method_brsi     0 passed, 4 failed, 4 warnings, 0 aborted, 2 skipped, 0
+method_brsi     info only.
+method_brsi     ==========================================================

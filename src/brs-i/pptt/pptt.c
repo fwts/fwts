@@ -23,11 +23,10 @@ static fwts_acpi_table_info *table;
 
 static int pptt_brsi_init(fwts_framework *fw)
 {
-	int rc;
-	rc = acpi_table_generic_init(fw, "PPTT", &table);
-	if (table == NULL || table->length == 0)
-		return FWTS_OK;
-	return rc;
+	if (fwts_acpi_find_table(fw, "PPTT", 0, &table) != FWTS_OK)
+		fwts_log_error(fw, "Cannot read ACPI tables.");
+
+	return FWTS_OK;
 }
 
 static int pptt_brsi_test1(fwts_framework *fw)

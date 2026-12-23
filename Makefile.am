@@ -121,6 +121,8 @@ TESTS = fwts-test/acpidump-0001/test-0001.sh \
 	fwts-test/drtm-0001/test-0002.sh \
 	fwts-test/erst-0001/test-0001.sh \
 	fwts-test/erst-0001/test-0002.sh \
+	fwts-test/fadt_brsi-0001/test-0001.sh \
+	fwts-test/fadt_brsi-0001/test-0002.sh \
 	fwts-test/facs-0001/test-0001.sh \
 	fwts-test/facs-0001/test-0002.sh \
 	fwts-test/fpdt-0001/test-0001.sh \
@@ -145,6 +147,8 @@ TESTS = fwts-test/acpidump-0001/test-0001.sh \
 	fwts-test/lpit-0001/test-0002.sh \
 	fwts-test/madt-0001/test-0001.sh \
 	fwts-test/madt-0001/test-0002.sh \
+	fwts-test/mcfg_brsi-0001/test-0001.sh \
+	fwts-test/mcfg_brsi-0001/test-0002.sh \
 	fwts-test/mchi-0001/test-0001.sh \
 	fwts-test/mchi-0001/test-0002.sh \
         fwts-test/misc-0001/test-0001.sh \
@@ -158,6 +162,8 @@ TESTS = fwts-test/acpidump-0001/test-0001.sh \
 	fwts-test/msdm-0001/test-0001.sh \
 	fwts-test/msdm-0001/test-0002.sh \
 	fwts-test/method-0001/test-0001.sh \
+	fwts-test/method_brsi-0001/test-0001.sh \
+	fwts-test/method_brsi-0001/test-0002.sh \
         fwts-test/nhlt-0001/test-0001.sh \
         fwts-test/nhlt-0001/test-0002.sh \
 	fwts-test/nfit-0001/test-0001.sh \
@@ -177,6 +183,8 @@ TESTS = fwts-test/acpidump-0001/test-0001.sh \
 	fwts-test/pmtt-0001/test-0001.sh \
 	fwts-test/pmtt-0001/test-0002.sh \
 	fwts-test/pptt-0001/test-0001.sh \
+	fwts-test/pptt_brsi-0001/test-0001.sh \
+	fwts-test/pptt_brsi-0001/test-0002.sh \
 	fwts-test/pptt-0001/test-0002.sh \
 	fwts-test/ras2-0001/test-0001.sh \
 	fwts-test/ras2-0001/test-0002.sh \
@@ -187,6 +195,8 @@ TESTS = fwts-test/acpidump-0001/test-0001.sh \
 	fwts-test/rhct-0001/test-0001.sh \
 	fwts-test/rhct-0001/test-0002.sh \
 	fwts-test/rsdp-0001/test-0001.sh \
+	fwts-test/rsdp_brsi-0001/test-0001.sh \
+	fwts-test/rsdp_brsi-0001/test-0002.sh \
 	fwts-test/rsdt-0001/test-0001.sh \
 	fwts-test/s0idle-0001/test-0001.sh \
 	fwts-test/s0idle-0001/test-0002.sh \
@@ -203,6 +213,8 @@ TESTS = fwts-test/acpidump-0001/test-0001.sh \
 	fwts-test/slit-0001/test-0001.sh \
 	fwts-test/slit-0001/test-0002.sh \
 	fwts-test/spcr-0001/test-0001.sh \
+	fwts-test/spcr_brsi-0001/test-0001.sh \
+	fwts-test/spcr_brsi-0001/test-0002.sh \
 	fwts-test/spcr-0001/test-0002.sh \
 	fwts-test/srat-0001/test-0001.sh \
 	fwts-test/srat-0001/test-0002.sh \

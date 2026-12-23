@@ -1,0 +1,35 @@
+mcfg_brsi       mcfg_brsi: RISC-V BRS-I MCFG PCI Memory-mapped
+mcfg_brsi       Configuration Space test.
+mcfg_brsi       ----------------------------------------------------------
+mcfg_brsi       Since `fwts` loads ACPI tables via `--dumpfile` or
+mcfg_brsi       `--table-path`, it is highly likely that it is running on
+mcfg_brsi       a machine other than the one being tested; consequently,
+mcfg_brsi       the loading of memory map tables is skipped.
+mcfg_brsi       Test 1 of 2: Check MCFG ACPI_040 table structure, ECAM
+mcfg_brsi       base alignment and host-bridge pairing.
+mcfg_brsi       Configuration Entry #0:
+mcfg_brsi         Base Address  : 0x30000000
+mcfg_brsi         Segment       : 0
+mcfg_brsi         Start bus     : 0
+mcfg_brsi         End bus       : 255
+mcfg_brsi       MCFG entry #0 segment 0 buses 0-255 base 0x30000000
+mcfg_brsi       matches a host bridge with _HID PNP0A08, _CID PNP0A03 and
+mcfg_brsi       _SEG.
+mcfg_brsi       PASSED: Test 1, MCFG table is structurally valid (bus
+mcfg_brsi       ranges, header and entry reserved fields, ECAM base
+mcfg_brsi       aligned to 2^(n+20) for the highest bus number, no
+mcfg_brsi       overlapping ranges), the decoded ECAM interval is reserved
+mcfg_brsi       in ACPI motherboard resources, and each entry matches a
+mcfg_brsi       standard PNP0A08/PNP0A03 host bridge (_SEG, and _CBA when
+mcfg_brsi       present).
+mcfg_brsi       
+mcfg_brsi       Test 2 of 2: Validate MCFG PCI config space is readable
+mcfg_brsi       and matches sysfs.
+mcfg_brsi       SKIPPED: Test 2, ACPI tables were loaded from --dumpfile
+mcfg_brsi       or --table-path; host PCI sysfs and /dev/mem are not used
+mcfg_brsi       to judge this system.
+mcfg_brsi       
+mcfg_brsi       ==========================================================
+mcfg_brsi       1 passed, 0 failed, 0 warning, 0 aborted, 1 skipped, 0
+mcfg_brsi       info only.
+mcfg_brsi       ==========================================================

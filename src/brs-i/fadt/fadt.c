@@ -48,7 +48,7 @@ static int fadt_brsi_init(fwts_framework *fw)
 		fwts_log_error(fw, "Cannot read ACPI table FACS.");
 		return FWTS_ERROR;
 	}
-	if (table)
+	if (table && table->provenance != FWTS_ACPI_TABLE_FROM_FIXUP)
 		facs = (const fwts_acpi_table_facs*)table->data;
 
 	return FWTS_OK;
@@ -71,7 +71,7 @@ static int fadt_brsi_revision(fwts_framework *fw)
 	    BRSI_VERSION(BRSI_LEAST_MAJOR, BRSI_LEAST_MINOR))
 		fwts_passed(fw, "FADT revision is up to date.");
 	else {
-		fwts_failed(fw, LOG_LEVEL_CRITICAL, "fadt_revision:",
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "ACPI_020_REVISION",
 			"FADT revision is outdated, at least revision is %" PRIu8 ".%" PRIu8,
 			BRSI_LEAST_MAJOR, BRSI_LEAST_MINOR);
 	}
@@ -87,13 +87,13 @@ static int fadt_brsi_reduced_hw(fwts_framework *fw)
 		if (!facs)
 			fwts_passed(fw, "Implement the hardware-reduced ACPI mode (no FACS table).");
 		else
-			fwts_failed(fw, LOG_LEVEL_CRITICAL, "ACPI_020",
+			fwts_failed(fw, LOG_LEVEL_CRITICAL, "ACPI_020_FACS",
 				"RISC-V BRS-I must not implement the ACPI FACS table");
 	} else if (rhw == FWTS_FALSE)
-		fwts_failed(fw, LOG_LEVEL_CRITICAL, "ACPI_020",
+		fwts_failed(fw, LOG_LEVEL_CRITICAL, "ACPI_020_REDUCED",
 			"FADT indicates ACPI is not in reduced hardware mode.");
 	else
-		fwts_failed(fw, LOG_LEVEL_HIGH, "ACPI_020",
+		fwts_failed(fw, LOG_LEVEL_HIGH, "ACPI_020_READ",
 			"ACPI table reads error.");
 
 	return FWTS_OK;

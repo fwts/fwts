@@ -1,0 +1,12 @@
+pptt_brsi       pptt_brsi: RISC-V BRS-I PPTT Processor Properties Topology
+pptt_brsi       Table test.
+pptt_brsi       ----------------------------------------------------------
+pptt_brsi       Cannot find FACP.
+pptt_brsi       Test 1 of 1: Check if PPTT table exists.
+pptt_brsi       PASSED: Test 1, The Processor Properties Table (PPTT) has
+pptt_brsi       been implemented on RISC-V BRS systems.
+pptt_brsi       
+pptt_brsi       ==========================================================
+pptt_brsi       1 passed, 0 failed, 0 warning, 0 aborted, 0 skipped, 0
+pptt_brsi       info only.
+pptt_brsi       ==========================================================

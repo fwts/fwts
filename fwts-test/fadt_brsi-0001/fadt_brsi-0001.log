@@ -1,0 +1,16 @@
+fadt_brsi       fadt_brsi: RISC-V BRS-I FADT Fixed ACPI Description Table
+fadt_brsi       tests.
+fadt_brsi       ----------------------------------------------------------
+fadt_brsi       No FACS found, fwts has faked one instead.
+fadt_brsi       Test 1 of 2: FADT Revision Test.
+fadt_brsi       FADT revision: 6.6
+fadt_brsi       PASSED: Test 1, FADT revision is up to date.
+fadt_brsi       
+fadt_brsi       Test 2 of 2: FADT Reduced HW Test.
+fadt_brsi       PASSED: Test 2, Implement the hardware-reduced ACPI mode
+fadt_brsi       (no FACS table).
+fadt_brsi       
+fadt_brsi       ==========================================================
+fadt_brsi       2 passed, 0 failed, 0 warning, 0 aborted, 0 skipped, 0
+fadt_brsi       info only.
+fadt_brsi       ==========================================================
