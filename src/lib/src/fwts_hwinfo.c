@@ -539,16 +539,30 @@ static int fwts_hwinfo_pci_get(
 
 /*
  *  fwts_hwinfo_pci_config_cmp()
- *	compare PCI configs
+ *	compare PCI configs, ignoring INTx Status if INTx is disabled in both
  */
 static int fwts_hwinfo_pci_config_cmp(void *data1, void *data2)
 {
 	fwts_pci_config *pci_config1 = (fwts_pci_config *)data1;
 	fwts_pci_config *pci_config2 = (fwts_pci_config *)data2;
+	uint8_t config1[sizeof(pci_config1->config)];
+	uint8_t config2[sizeof(pci_config2->config)];
 
-	return (pci_config1->config_len != pci_config2->config_len ||
-	    memcmp(pci_config1->config, pci_config2->config, pci_config1->config_len) ||
-	    strcmp(pci_config1->name, pci_config2->name));
+	if (pci_config1->config_len != pci_config2->config_len ||
+	    strcmp(pci_config1->name, pci_config2->name))
+		return 1;
+
+	memcpy(config1, pci_config1->config, sizeof(config1));
+	memcpy(config2, pci_config2->config, sizeof(config2));
+
+	if (pci_config1->config_len > FWTS_PCI_CONFIG_STATUS &&
+	    (config1[FWTS_PCI_CONFIG_COMMAND + 1] & config2[FWTS_PCI_CONFIG_COMMAND + 1] &
+	     (FWTS_PCI_COMMAND_INTX_DISABLE >> 8))) {
+		config1[FWTS_PCI_CONFIG_STATUS] &= (uint8_t)~FWTS_PCI_STATUS_INTX_STATUS;
+		config2[FWTS_PCI_CONFIG_STATUS] &= (uint8_t)~FWTS_PCI_STATUS_INTX_STATUS;
+	}
+
+	return memcmp(config1, config2, pci_config1->config_len) != 0;
 }
 
 /*

@@ -44,6 +44,9 @@
 #define FWTS_PCI_CONFIG_HEADER_TYPE			(0x0e)
 #define FWTS_PCI_CONFIG_BIST				(0x0f)
 
+#define FWTS_PCI_COMMAND_INTX_DISABLE			(1 << 10)
+#define FWTS_PCI_STATUS_INTX_STATUS			(1 << 3)
+
 /* Offsets in PCI Type 0 Non-Bridge config space header */
 #define FWTS_PCI_CONFIG_TYPE0_BAR0			(0x10)
 #define FWTS_PCI_CONFIG_TYPE0_BAR1			(0x14)
